@@ -1,0 +1,172 @@
+\chapter{Experimental Methodology}\label{ch:design}
+\section{Reproduction strategy}
+\subsection{Relationship to RoFormer}
+The reproduction target is the rotary inner product of Su et al.~\cite[Sections 3.2--3.4]{su}. The authors' implementation~\cite{code} rotates adjacent coordinates of queries and keys. We follow this operation and use the historical Performer language-model implementation~\cite{performer} to guide the decoder layout. The label \texttt{performer\_dense} in our configuration denotes the source of these architectural conventions. All methods use exact causal softmax attention.
+
+\begin{table}[htbp]\centering\small
+\caption[Scope of the RoFormer reproduction]{Scope of the RoFormer reproduction. The reference column describes Section 4.4 of RoFormer~\cite{su}.}\label{tab:original}
+\begin{tabularx}{\linewidth}{@{}lXX@{}}\toprule
+Component & Enwik8 experiment & Course experiment\\\midrule
+Prediction unit & Character & Byte-level BPE token\\
+Attention & Linear Performer & Dense causal softmax\\
+Depth and width & 12 layers, 768 channels & 6 layers, 384 channels\\
+Heads & 12 of width 64 & 6 of width 64\\
+Training length & 1,024 & 256\\
+Batch definition & Reported batch of 128 & 8,192 real targets per update\\
+Learning rate & $10^{-4}$ & Peak $10^{-4}$ with decay\\
+Primary analysis & Training loss with and without RoPE & Paired held-out length changes\\\bottomrule
+\end{tabularx}
+\end{table}
+
+Table~\ref{tab:original} separates preserved quantities from adaptations. Reducing width and head count together keeps the 32 rotary frequencies per head. The smaller corpus and available accelerator time motivate the shorter context and smaller depth. The linear-attention formulation in the paper discusses feature maps and a separate normalization. Dense attention uses the rotated score in both the numerator and the softmax denominator. Its transparency helps us inspect individual attention weights, at the cost of quadratic score computation. We make no claim about reproducing the speed or training curve of the linear model.
+
+The Performer architecture uses random features to approximate softmax attention with a different order of matrix products~\cite{chor}. In dense attention we can recover the precise distribution over visible keys for the final query. This is particularly helpful for checking the effect of distance biases. Accordingly, we adopt the language-model scaffold of the library without its random-feature approximation.
+
+\subsection{Parameter count and initialization}
+With $d=384$, each block uses four bias-free $d\times d$ attention matrices, two feed-forward matrices totaling $8d^2$ entries, $5d$ feed-forward biases and two affine normalizations totaling $4d$ entries. The input embedding and output projection are independent. The final normalization and vocabulary bias give the total
+\begin{equation}
+ N_{\rm shared}=2Vd+V+2d+6(12d^2+9d)=16{,}937{,}984 .
+ \label{eq:params}
+\end{equation}
+The learned absolute table adds $256d=98{,}304$ parameters, for a total of 17,036,288. Fixed trigonometric arrays and ALiBi slopes have no learned entries.
+
+We use the initialization of the underlying embedding and linear modules. The input lookup has unit normal initialization and no $\sqrt d$ multiplier. A linear layer of input width $d_{\rm in}$ initializes its weights and any bias uniformly within $\pm1/\sqrt{d_{\rm in}}$. Layer normalization starts with gain one and bias zero. The learned table is sampled from a unit normal with a separate generator seeded at the training seed plus 1,000,003. This prevents table construction from shifting the random stream for other parameters.
+
+\begin{table}[htbp]\centering\small
+\caption[Initialization check before training]{Initialization check before training on the same 8,192 validation labels, seed 17. Columns two and three give the average probability of copying the input. The last two concern the production model.}\label{tab:init}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}\toprule
+Method & Earlier tied & Independent & Next token & NLL\\\midrule
+Sinusoidal &69.06\%&0.01200\%&0.01219\%&9.1774\\
+Learned &59.32\%&0.01188\%&0.01213\%&9.1862\\
+RoPE &98.54\%&0.01201\%&0.01214\%&9.1838\\\bottomrule
+\end{tabular*}
+\end{table}
+
+A preliminary 13.77M-parameter decoder tied its vocabulary weights to a scaled input embedding. The residual stream could retain a large component aligned with the current token, making the same vector unusually competitive at the output. Only 64 of 8,192 checked labels actually repeated the input. As Table~\ref{tab:init} shows, the revised model assigns the current token a probability close to the uniform reference $100/8192\approx0.01221\%$. Several components changed together during the revision. This check establishes the behavior of the chosen initialization without estimating a separate causal effect for weight tying. All trained comparisons use the revised design.
+
+\section{Training protocol}
+\subsection{Optimization and exposure}
+The objective is the average loss of exactly $B=8{,}192$ real labels per optimizer update. Since tail blocks have different lengths, counting sequences would introduce variation in the amount of supervision. Each microbatch contributes a sum of losses divided by $B$. Summing those gradients implements the gradient of the overall mean. A partly consumed microbatch retains its unused target indices for the next update.
+
+\begin{table}[htbp]\centering\small
+\caption[Production configuration]{Production configuration for the three assigned methods. No dropout or positional gaps were applied.}\label{tab:settings}
+\begin{tabularx}{\linewidth}{@{}lX@{}}\toprule
+Setting & Value\\\midrule
+Vocabulary and context & 8,192 entries, 256 input positions\\
+Backbone & 6 pre-normalized layers, 384 channels, 6 heads\\
+Feed-forward network & 1,536 hidden channels, GELU activation\\
+Supervision & Microbatch of up to 8 sequences, 8,192 labels per step\\
+Budget & 2,048 steps, 16,777,216 labels per run\\
+Optimizer & AdamW, $\beta_1=0.9$, $\beta_2=0.95$, $\epsilon=10^{-8}$\\
+Regularization & Weight decay 0.1 on eligible matrices, clip norm 1\\
+Learning rate & 128 warmup steps, peak $10^{-4}$, floor $10^{-5}$\\
+Precision & FP16 autocast with gradient scaling, FP32 final evaluation\\
+Monitoring & Every 256 updates, final checkpoint at 2,048\\
+Seeds & 17, 29 and 43 for training, 57 for evaluation sampling\\\bottomrule
+\end{tabularx}
+\end{table}
+
+AdamW~\cite{adam} separates parameter decay from the adaptive gradient update. We exclude embeddings, the learned positional table, normalization parameters and biases from decay. Once gradients have been unscaled, we clip the global norm to one. The optimizer settings in Table~\ref{tab:settings} are common controls. The peak rate follows the Enwik8 reference. The warmup fraction, decay schedule and supervised budget are adaptations to a short, fixed-compute study. No sweep was performed, so the configuration should not be read as individually optimal for each method.
+
+\subsection{Schedule and recovery}
+Let $u$ index accepted steps starting at one, $W=128$ and $U=2{,}048$. For $u>W$ put $r_u=(u-W-1)/(U-W-1)$. The implemented rate is
+\begin{equation}
+ \eta_u=10^{-4}\begin{cases}
+ u/W,&1\le u\le W,\\
+ 0.1+0.45(1+\cos(\pi r_u)),&W<u\le U .
+ \end{cases}\label{eq:lr}
+\end{equation}
+Both updates 128 and 129 use the peak. The final update uses one tenth of it. This endpoint convention matters for exact replay.
+
+\begin{algorithm}[htbp]
+\caption{One accepted update with exact target accounting}\label{alg:train}
+\begin{algorithmic}[1]\small
+\Require Stream of article blocks, update index $u$, quota $B$
+\State Save sampler cursor, pending offset and random generator states
+\State Set the optimizer rate to $\eta_u$
+\Repeat
+ \State Clear gradients and set $n\gets0$
+ \While{$n<B$}
+  \State Select at most $B-n$ unconsumed valid labels of the next batch
+  \State Compute the causal forward pass with mixed precision
+  \State Accumulate scaled gradients of $\sum_{\rm selected}\ell/B$
+  \State Increase $n$ by the number of selected labels
+ \EndWhile
+ \State Unscale gradients, clip their norm and attempt an AdamW step
+ \If{the gradient scaler skipped the update}
+  \State Restore sampler and random states, keeping the reduced scale
+ \EndIf
+\Until{the optimizer accepted the step or the retry limit is reached}
+\State Abort on exhaustion, otherwise record the accepted step
+\end{algorithmic}
+\end{algorithm}
+
+Algorithm~\ref{alg:train} prevents a numerical overflow from silently advancing one method through different examples. Up to eight attempts are allowed. Each validation checkpoint contains model, optimizer, scaler, random generator and sampler states. A resumed run restores the last saved state. The final checkpoint is always selected by budget, even if a validation-best file is present.
+
+\subsection{Pairing and computational resources}
+The common tensors are initialized independently of the method and hashed before training. Within a seed, the sampler shuffles the same block list using seed plus epoch. For seeds 29 and 43, hashes of ordered article and target indices agreed at all 2,048 accepted steps within each trio. The original seed-17 baselines retain an 11-update profile and matching final sampler states. They provide less complete evidence of ordering than the later runs.
+
+The six added runs used a Tesla T4 in Google Colab. Their recorded trainer times totaled 37.24 minutes, excluding setup and subsequent evaluation. Peak reserved accelerator memory reached 880 MiB, and no overflow retry was recorded. Across the nine assigned models the total budget is 150,994,944 supervised targets. The two seed-17 control models are outside this total.
+
+\section{Evaluation protocols}\label{sec:protocols}
+\subsection{Matched final predictions}
+An ordinary comparison of two differently segmented corpora changes how often each position receives a long history. To identify the effect of giving a particular prediction more context, we select targets before varying the window. In each article we enumerate indices $512,576,640,\ldots$ below the article length. When more than 32 qualify, we rank them by a SHA-256 digest of split, article, target and panel seed 57, retaining 32. Sorting retained indices restores article order. The same label is then scored once for each supported length in $\{128,256,384,512\}$.
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}[x=.021cm,y=.83cm,font=\small]
+\foreach \c/\y in {512/3,384/2,256/1,128/0}{
+ \node[anchor=east] at (-8,\y) {$C=\c$};
+ \filldraw[fill=navy!9,draw=navy] (512-\c,\y-.32) rectangle (512,\y+.32);
+ \filldraw[fill=teal!16,draw=teal] (384,\y-.32) rectangle (512,\y+.32);
+ \node at (448,\y) {last 128};
+ \node[draw=rust,fill=rust!6,minimum height=5mm] at (548,\y) {$x_t$};
+}
+\draw[densely dashed] (512,-.55)--(512,3.55);
+\node at (0,3.92) {$t-512$};
+\node at (256,3.92) {$t-256$};
+\node at (512,3.92) {$t$};
+\end{tikzpicture}
+\caption[Nested histories on a common target]{Nested histories on a common target. Each input ends at $x_{t-1}$. Only the final query predicts the boxed label. Local position IDs restart at zero.}\label{fig:windows}
+\end{figure}
+
+Figure~\ref{fig:windows} shows why the target never appears as an input to its own prediction. With $t=576$, the long slice uses article indices 64 through 575, and the short slice uses 320 through 575. Both predict index 576. We verify the ordered target identities and exact suffix equality. The monitor uses an earlier eligibility threshold of 256, so it has 1,785 validation labels. The matched study uses 1,712 validation labels and 1,626 test labels, covering 60 articles in each split.
+
+\subsection{Whole-article scoring}
+In the companion block protocol, every within-article transition is scored once using Equation~\eqref{eq:blockdata}, now with the chosen evaluation width. Within a full block, a query at index zero has one input token and the last query has the full width. At width 512, half the queries in each complete block still see at most 256 tokens. The validation study also considered sliding windows with stride 64. The first window scores its available transitions, and subsequent windows contribute only labels newly reached. The overlap preserves longer histories for many predictions. We retained the matched and block protocols for the held-out evaluation.
+
+\subsection{Protocol lock}
+The final evaluation records the corpus digest, checkpoint hashes, source and scorer hashes, ordered target manifest, inference policies, primary contrast and bootstrap settings. The validation completion record is embedded in the test lock. The scorer rejects incompatible cached rows and missing or duplicate conditions. Each seed contributes 22 supported matched conditions, with four additional validation intervention rows or seven additional test block summaries. This gives 78 validation records and 87 test records. No test predictions informed the choice of policies.
+
+\section{Statistical analysis}
+Let $\bar\ell_{m,s,C}$ denote target-mean NLL for method or policy $m$, seed $s$ and context $C$. We first average loss across the three seeds, then exponentiate. This yields the geometric mean of their perplexities. Define
+\begin{align}
+ \Delta_{m,s}&=\bar\ell_{m,s,512}-\bar\ell_{m,s,256},\\
+ \Delta_m&=\tfrac13\sum_s\Delta_{m,s},\qquad
+ g_m=100\bigl(\exp(\Delta_m)-1\bigr),\\
+ D&=\Delta_{\rm RoPE}-\Delta_{\rm sinusoidal}.
+ \label{eq:primary}
+\end{align}
+The primary statistic $D$ compares the change in predictive loss, accounting for differences in short-context performance. A negative value favors RoPE. Every extension uses its own short baseline for $g_m$. A separate comparison against the native model at each length measures absolute benefit.
+
+For uncertainty, let $d_i$ denote a paired contrast at target $i$ averaged across seeds. For article $a$, let $S_a=\sum_{i\in a}d_i$ and $n_a$ be its retained target count. Draw 60 articles with replacement, writing $w_a$ for the multiplicity of article $a$. A bootstrap replicate is
+\begin{equation}
+ D^*=\frac{\sum_a w_a S_a}{\sum_a w_a n_a}.
+ \label{eq:bootstrap}
+\end{equation}
+The same article draws apply to both conditions, retaining all overlapping histories together. We use 2,000 draws with seed 57 and the 2.5th and 97.5th percentiles. This ratio respects the original weighting by target count. For percentage changes we transform the interval endpoints through the exponential. Separate sample standard deviations summarize the three seed effects. The intervals describe article variation conditional on those checkpoints. They cannot quantify the full uncertainty of retraining on new seeds.
+
+\begin{algorithm}[htbp]
+\caption{Matched loss comparison for the primary contrast}\label{alg:paired}
+\begin{algorithmic}[1]\small
+\Require Frozen manifest $\mathcal M$, final models $R$ and $S$ for each seed
+\ForAll{$(a,t,x_t)\in\mathcal M$}
+  \State Read the 512 tokens preceding $x_t$ in article $a$
+  \ForAll{seeds $s$ and methods $m\in\{R,S\}$}
+    \State Score $x_t$ from the last 256 tokens and from all 512 tokens
+    \State $d_{m,s}\gets\ell_{m,s}(t,512)-\ell_{m,s}(t,256)$
+  \EndFor
+  \State Store $\frac13\sum_s(d_{R,s}-d_{S,s})$ with article ID $a$
+\EndFor
+\State \Return mean stored difference and interval from Equation~\eqref{eq:bootstrap}
+\end{algorithmic}
+\end{algorithm}

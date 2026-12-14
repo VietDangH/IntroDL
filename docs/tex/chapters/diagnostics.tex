@@ -1,0 +1,165 @@
+\chapter{Ablation Studies and Failure Analysis}\label{ch:diag}
+\section{Locating the increase in loss}
+\subsection{Position-wise loss in ordinary blocks}
+The average change at 512 conceals where prediction deteriorates. We first revisit the seed-17 validation blocks and group losses by the index of the query that predicted each label. For a bin $J$ of indices, with $\mathcal I_j$ the observations at position $j$, we compute
+\begin{equation}
+ \bar\ell_J=
+ \frac{\sum_{j\in J}\sum_{i\in\mathcal I_j}\ell_i}
+      {\sum_{j\in J}|\mathcal I_j|}.
+\end{equation}
+Pooling by count accounts for incomplete article tails. The final trained query index is 255. We focus on 16-position bins around that point to distinguish a sudden jump from a more gradual increase.
+
+\fig{edge}{Loss around the last trained query index}{Seed 17, validation. Left, successive bins from 512-token blocks. Right, the same 128-token inputs shifted so that their final query has the indicated index. Vertical segments show paired 95\% article intervals.}
+
+In the left panel of Figure~\ref{fig:edge}, sinusoidal loss rises from 5.5705 at indices 240--255 to 5.7421 at 256--271 and 5.8477 at 272--287. Each of these three bins contains 8,896 predictions. The corresponding RoPE means are 5.3587, 5.3685 and 5.3691. The learned grid gives 5.8188, 5.8458 and 5.8594. Its comparatively small change occurs at a higher absolute loss than RoPE.
+
+These bins contain different target words. Even a comparison of queries 255 and 256 includes both a position change and a label change. The descriptive sinusoidal jump at those two adjacent queries was 0.0229 nats. A controlled experiment is needed to attribute such a difference to the location of the input.
+
+\subsection{Controlled boundary crossing}
+The right panel uses the same 128 most recent tokens for each of the 1,712 validation predictions. For a desired last query index $q$, the first index is $q-127$. We compare each offset with the one giving $q=255$. The token sequence, causal mask, number of keys and relative distances stay fixed. A separate version uses $q+1$ tokens starting at zero, so that reaching a later index also adds older words.
+
+\begin{table}[htbp]\centering\small
+\caption[Boundary controls for sinusoidal positions]{Boundary controls for sinusoidal positions, seed 17 validation. Changes are relative to query 255 within each experiment. Intervals condition on the checkpoint.}\label{tab:edge}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrlrl@{}}\toprule
+ &\multicolumn{2}{c}{Variable history}&\multicolumn{2}{c}{Fixed 128 tokens}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Query & $\Delta\ell$ & 95\% interval & $\Delta\ell$ & 95\% interval\\\midrule
+239 &$-0.0269$&$[-0.0432,-0.0119]$&$-0.0331$&$[-0.0489,-0.0190]$\\
+255 &0&Reference&0&Reference\\
+256 &$+0.0211$&$[0.0152,0.0269]$&$+0.0186$&$[0.0129,0.0246]$\\
+271 &$+0.2019$&$[0.1653,0.2438]$&$+0.1859$&$[0.1518,0.2243]$\\
+287 &$+0.2629$&$[0.2244,0.3009]$&$+0.2576$&$[0.2216,0.2937]$\\\bottomrule
+\end{tabular*}
+\end{table}
+
+Table~\ref{tab:edge} identifies a small penalty at the first unseen index and a larger accumulation by index 287. The fixed-history intervention moves every positional input. Its effect cannot be assigned solely to the embedding of the final query. RoPE remains invariant at numerical precision in this probe. For the learned grid the fixed-history change at 287 is only 0.0008 nats, with interval $[-0.0202,0.0212]$. All grid indices still interpolate trained rows.
+
+\section{Position-offset invariance}
+A wider offset sweep checks whether the boundary result reflects an isolated choice of origin. The seed-17 experiment again uses 128 tokens, this time starting at $o\in\{0,64,128,256,512\}$. An offset of 512 means labels 512 through 639 on 128 tokens. It does not mean a 640-token context. We compare the entire output distribution with the one at origin zero using
+\begin{equation}
+ D_{\mathrm{KL}}(p_0\Vert p_o)
+ =\sum_v p_0(v)\log\frac{p_0(v)}{p_o(v)}.
+\end{equation}
+We also record the largest absolute logit change over all targets and vocabulary entries and the fraction with the same most likely token. These checks can reveal output changes even if positive and negative target losses cancel in the mean.
+
+\begin{table}[htbp]\centering\small
+\caption[Position offsets on a fixed suffix]{Position offsets on a fixed 128-token suffix. PPL at each origin and top-choice agreement with origin zero at the largest supported offset in the sweep. Seed 17 validation.}\label{tab:offset}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}\toprule
+Method & 0&64&128&256&512&Agreement\\\midrule
+Sinusoidal&245.24&250.02&264.26&353.83&370.82&55.84\%\\
+Learned&327.56&340.88&350.31&---&---&66.00\%\\
+Learned grid&326.87&338.27&342.14&347.83&---&59.23\%\\
+RoPE&199.84&199.84&199.84&199.84&199.84&100\%\\
+NoPE&231.30&231.30&231.30&231.30&231.30&100\%\\
+ALiBi&196.40&196.40&196.40&196.40&196.40&100\%\\\bottomrule
+\end{tabular*}
+\end{table}
+
+Table~\ref{tab:offset} shows that even moving a learned input within the trained table can change predictions markedly. The sine model's mean KL divergence at offset 512 was 0.3293 nats and its maximum logit change was 10.8803. RoPE had a mean KL of approximately $2.17\times10^{-12}$ and a maximum change of $1.02\times10^{-4}$. NoPE and ALiBi had zero observed logit drift. The slight rotary discrepancy is consistent with evaluating the trigonometric functions and products in FP32.
+
+\section{Separating the position shift from older content}
+\subsection{Design of the paired interventions}
+The three-seed replication focuses on the offset and prefix interventions for sinusoidal and RoPE. Write $S$ for the most recent 256 tokens and $P$ for the preceding 256. We construct four conditions for a given target, shown in Figure~\ref{fig:prefix}. The first two contain only $S$. A uses the native short origin and B shifts the origin by 256. C prepends the real prefix while preserving the numerical indices of $S$. D replaces that prefix with a contiguous excerpt $P'$ from another validation article.
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}[font=\small,x=1cm,y=.87cm]
+\node at (2.5,1) {IDs 0--255};\node at (7.5,1) {IDs 256--511};
+\foreach \n/\y in {A/0,B/-1,C/-2,D/-3}{
+ \node[anchor=east] at (-.3,\y) {\textbf{\n}};
+ \draw[gray!65,dashed] (0,\y-.34) rectangle (10,\y+.34);}
+\foreach \x/\y in {0/0,5/-1,5/-2,5/-3}{
+ \draw[fill=teal!12,draw=teal] (\x,\y-.34) rectangle (\x+5,\y+.34);
+ \node at (\x+2.5,\y) {Recent suffix $S$};
+ \draw[->,>=Stealth] (\x+5.05,\y)--(\x+5.42,\y) node[right] {$x_t$};}
+\draw[fill=navy!10,draw=navy] (0,-2.34) rectangle (5,-1.66);
+\node at (2.5,-2) {Authentic prefix $P$};
+\draw[fill=rust!12,draw=rust] (0,-3.34) rectangle (5,-2.66);
+\node at (2.5,-3) {Unrelated prefix $P'$};
+\end{tikzpicture}
+\caption[Position shift and prefix interventions]{Position shift and prefix interventions. Dashed empty areas contain no keys or padding. The prediction target is identical in all four conditions.}\label{fig:prefix}
+\end{figure}
+
+The donor selection is deterministic for an article and target, shared by methods and seeds. The implementation checks that the last 256 tokens remain unchanged and that the substituted prefix differs. For losses $\ell_A,\ldots,\ell_D$ on the same target,
+\begin{equation}
+ \ell_C-\ell_A=(\ell_B-\ell_A)+(\ell_C-\ell_B).
+ \label{eq:decompose}
+\end{equation}
+The first term is the cost of translation under short history. The second is the effect of adding the authentic prefix at the shifted origin. A third contrast, $\ell_C-\ell_D$, holds length and indices constant. Its negative sign means the genuine text produced a better prediction than the donor.
+
+\subsection{Results across seeds}
+\measure{ablation}{Validation interventions across three seeds}{Changes in nats per target. Entries rounded to 0.000 for the RoPE shift have magnitude below $10^{-6}$. The table reports the unrelated donor for D.}{ablation}
+
+The sinusoidal result in Table~\ref{tab:ablation} accounts for a seemingly surprising pattern. The cost of translation alone, 0.420 nats, exceeds the total loss increase of approximately 0.394 nats. Authentic history offsets part of the penalty on average. This compensation occurred for seeds 17 and 29. Seed 43 incurred another 0.016 nats when the prefix was added. The translation effect has the more consistent direction.
+
+The mean rotary translation cost is $1.14\times10^{-7}$ nats. In contrast, adding the real prefix costs about 0.024 nats, and replacing the donor with the real prefix saves about 0.021 nats. Across all three seeds the ordering is $\ell_B<\ell_C<\ell_D$ in target means. The rotary model is sensitive to which older words are present, although it performs best on average when their keys are absent.
+
+A seed-17 control shuffled the eight 32-token chunks of the true prefix. For RoPE, the intact-minus-shuffled difference was $+0.0041$ nats with interval $[-0.0005,0.0086]$. The evidence for an order effect at this chunk size is inconclusive. An unrelated article changes topic, lexical overlap and coherence together. Its larger penalty cannot be attributed specifically to lost word order.
+
+\section{Attention patterns and control models}
+\subsection{Performance without rotary features}
+NoPE and ALiBi used the same seed-17 backbone initialization, supervised budget and optimizer as the original trio. Their accepted target order hashes matched each other at all 2,048 updates. They are additional validation controls. No test comparison or multi-seed ranking of these controls was performed.
+
+\measure{controls}{Exploratory native controls on validation data}{Seed 17 only. The first four PPL columns are matched histories. The final columns use 286,222 within-article labels each.}{controls}
+
+The results in Table~\ref{tab:controls} show two ways in which a small length penalty can arise. NoPE changes by only 1.39\% but has substantially higher perplexity than RoPE. ALiBi has the lowest perplexity in this comparison at both 256 and 512. At 512 the ALiBi-minus-RoPE loss difference is $-0.0431$ nats. Of this gap, $-0.0173$ nats was already present at 256, leaving a difference in changes of $-0.0258$ nats. A single training seed cannot establish that the same advantage would persist across initializations.
+
+\subsection{How attention is distributed over distance}
+We examine the final query for one deterministically selected target per validation article, giving 60 queries. For layer $l$, head $h$ and distance bin $J$, define the mass on a set of keys and the mean weight per eligible key by
+\begin{equation}
+ M_{lh}(J)=\sum_{j:\,i-j\in J}a_{ij}^{(l,h)},\qquad
+ \bar a_{lh}(J)=\frac{M_{lh}(J)}{\#\{j:i-j\in J\}}.
+\end{equation}
+At length 512 the older half comprises distances 256 through 511 from the final query. A uniform distribution would assign it 50\% of the total mass. A large bin may collect considerable mass even when each member has little influence. The second statistic compensates for this bin width. We reconstruct the final attention row from the projected queries, keys and any distance bias. On the four 512-token models shown, the largest recorded absolute logit discrepancy in the explicit attention check was below $10^{-5}$.
+
+\fig{attention}{Attention to earlier tokens in seed-17 validation}{Left, mass at distances 256--511 averaged over heads and queries in each layer. Right, average weight per key on a logarithmic scale. Distance bins start at the labeled values and end immediately before the next bin or at 511.}
+
+Averaged over six layers, six heads and the sampled queries, sinusoidal assigns 49.20\% to the older half, NoPE 46.54\%, RoPE 44.25\% and ALiBi 4.73\%. The learned grid gives 36.19\% in the separate seed-17 diagnostic. Figure~\ref{fig:attention} shows that the strong locality of ALiBi persists across layers. Even so, one of its heads assigns about 27\% to the older half on average. A method-wide mean can conceal substantial head variation.
+
+For ALiBi, adding the real older prefix changed loss by $-0.0018$ nats, compared with $+0.0138$ for NoPE. A distance penalty is consistent with limiting interference from old keys. This comparison does not identify a causal link between an attention percentage and the quality of a prediction. The weighted value vectors, output projections and nonlinear transformations all lie between these measurements and the final logits.
+
+\section{Sensitivity to extension policy}
+\subsection{Untrained learned positions}
+On the seed-17 validation panel, extending the trained table with five independent frozen tails gave a geometric mean PPL of 412.52 at 512, compared with 340.07 at 256. Pooling target losses across draws before computing the change gives $+21.31\%$, with article interval $[18.01,24.61]\%$. A figure of $+24.99\%$ would describe the first draw alone. The reconstructed summaries keep those statistics separate. The fixed grid achieved 349.56 at 512 and 332.67 at 256 on this seed. Interpolating trained rows was preferable on these targets, though it also changed short predictions.
+
+\subsection{Rotary scaling without fine-tuning}
+The two scaling policies in Section~\ref{sec:extensions} preserve the trained weights. A factor-one check compared logits with native RoPE for each of the three validation checkpoints. Both policies passed this identity check. Figure~\ref{fig:scale} links their different frequency transformations to the observed test curves.
+
+\fig{scale}{Rotary frequency ratios and held-out perplexity}{PI halves every frequency. Static NTK leaves the fastest pair unchanged and halves the slowest. Both transformations are applied at every length.}
+
+\measure{scales}{Paired scaling contrasts on test data}{Each row subtracts native RoPE (R) from the indicated policy at one length or in the 256-to-512 change. Values are NLL differences in nats.}{scales}
+
+PI has the smallest percentage increase in Table~\ref{tab:test}, only 0.37\%. The interval spans zero. Yet PI loses 0.106 nats at 256 relative to native RoPE, and 0.084 nats at 512. The change in the gap is favorable because the initial deficit was larger. Its actual 512 perplexity is 8.80\% higher than native. A flat extrapolation curve therefore gives an incomplete assessment of this policy.
+
+Static NTK lowers 512 perplexity from 217.19 to 215.33, a reduction of 0.85\%. Table~\ref{tab:scales} shows improvement for all three seeds. The short-context penalty is small and its article interval includes zero. Selectively changing slower frequencies may preserve local patterns better than uniform compression. The available measurements compare two complete transformations and cannot identify the contribution of a particular coordinate pair.
+
+\section{Individual successes and failures}
+To avoid selecting examples by how well they fit an explanation, we rank all validation targets separately for each method by the three-seed mean of $\ell_{512}-\ell_{256}$. Table~\ref{tab:cases} shows the minimum, the upper middle observation and the maximum. The reported probabilities are geometric means, so the negative logarithm of their ratio agrees with the loss change up to rounding.
+
+\measure{cases}{Validation examples ranked by loss change}{Index gives zero-based article and target IDs. A visible space symbol indicates a leading space. The grid uses the same interpolated positions at both lengths.}{cases}
+
+\subsection{Lexical repetition and a typical continuation}
+For article 24, the recent text ends with \emph{while MacLaren and}. The older prefix contains \emph{MacLaren and his companions}. RoPE raises the probability of the token \emph{his} from 0.00419 to 0.0101, improving in all three seeds. The genuine prefix also beats the unrelated donor by 0.664 nats on this label. Repetition is a plausible cue. The low absolute probability even after the improvement counsels against describing the result as reliable recall.
+
+At the middle-ranked rotary prediction, the suffix ends with \emph{childhood experi} and the target completes \emph{experiences}. Loss changes are $+0.024$, $-0.044$ and $+0.065$ nats for seeds 17, 29 and 43 respectively. Strong local evidence leaves little room for older words to help. The average near zero conceals disagreement between runs. At the largest rotary failure, a comma following a list of video game titles becomes less likely in every seed.
+
+\clearpage
+\subsection{Heading markers and absolute position}
+The largest sinusoidal error occurs immediately after a blank line before a heading. The probability of the equals sign falls from 0.684 to approximately $5.71\times10^{-5}$. Moving the recent tokens alone contributes 7.68 of the 9.39 additional nats on this target. The learned grid's largest error also concerns heading markup, after the words \emph{Construction and funding}. These examples motivate a hypothesis that position and formatting cues interact. They do not estimate how common that interaction is. For comparison, the largest sinusoidal gain occurs in a subword completion after \emph{chains}, where the improved token remains very unlikely. The ranks reflect changes in log probability, independently of whether the model's most probable token was correct.
+
+\subsection{Are the same errors present in every run?}
+The ranking in Table~\ref{tab:cases} averages the three runs before selecting a target. A large mean could arise either because every model failed or because a single initialization was especially sensitive. To distinguish these possibilities, Table~\ref{tab:discordance} reports the individual changes for the same selected targets. Each row is fixed across seeds, so this comparison does not select a separate extreme for every model.
+
+\begin{table}[htbp]\centering\small
+\caption[Seed variation in selected validation cases]{Seed variation in selected validation cases. Positive entries indicate a higher loss in nats at 512. Each index identifies the same prediction as in Table~\ref{tab:cases}.}\label{tab:discordance}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrr@{}}\toprule
+Method & Article / target & 17 & 29 & 43\\\midrule
+Sinusoidal & 5 / 1344 & $+10.462$ & $+8.536$ & $+9.173$\\
+Learned grid & 37 / 896 & $+7.352$ & $+1.918$ & $+0.775$\\
+RoPE & 39 / 5632 & $+1.255$ & $+0.554$ & $+0.806$\\\midrule
+Sinusoidal & 16 / 2432 & $+0.333$ & $-0.548$ & $+1.033$\\
+Learned grid & 13 / 1344 & $+0.408$ & $-0.049$ & $-0.230$\\
+RoPE & 45 / 1280 & $+0.024$ & $-0.044$ & $+0.065$\\\bottomrule
+\end{tabular*}
+\end{table}
+
+The first three rows show a consistent direction at the largest failures. The size of the learned-grid error varies especially strongly. The same heading costs more than seven nats in seed 17 and less than one in seed 43. All three middle-ranked observations in the lower half of the table show a sign disagreement. For the learned grid, two runs improve even though the mean deteriorates. The size and direction of individual changes thus provide information that the aggregate perplexity cannot convey.

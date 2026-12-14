@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+artifacts/
+runs/
+results/
+/archived/
+/.github/modernize/
+*.pt
+*.parquet
+.ipynb_checkpoints/

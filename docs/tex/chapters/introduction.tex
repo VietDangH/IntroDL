@@ -1,0 +1,27 @@
+\chapter{Introduction}\label{ch:intro}
+
+\section{Motivation}
+Consider the incomplete phrase \emph{MacLaren and} in a biographical article. A language model might predict another surname, a possessive pronoun, or a description of a companion. If the same article earlier referred to \emph{MacLaren and his companions}, an additional paragraph of history could help the model choose among these continuations. Yet increasing the input window changes the computation even when the older words provide no useful evidence. A model trained to read the phrase at the end of a short block will now encounter it at positions it has never seen during training.
+
+This example comes from the validation analysis in Chapter~\ref{ch:diag}. It illustrates why the ability to process a long sequence is difficult to assess from architectural specifications alone. A positional formula may be defined for any integer index, while the network that interprets it has learned only from a finite range. Even when a change of coordinates leaves predictions invariant, adding new keys to an attention layer can change the weight assigned to each familiar word. The distinction is particularly important in a small model, where learning to select relevant context competes with learning basic word frequencies and local syntax.
+
+The Transformer introduced by Vaswani et al.~\cite{vaswani} makes it possible for each token to attend directly to earlier tokens. Different positional methods place information about order at different points in this calculation. Sinusoidal and learned absolute representations modify the input vectors. Rotary position embedding (RoPE) modifies the interaction between projected queries and keys~\cite{su}. Comparing them permits a direct investigation of how a mathematical property of the attention score appears in the behavior of a trained language model.
+
+\clearpage
+\section{Research questions}
+The project addresses the following questions under a common training budget.
+\begin{enumerate}[leftmargin=2.25em,itemsep=4pt]
+\item \textbf{Predictive accuracy.} How does the probability of the same next token change when the model receives 512 preceding tokens instead of 256? Which positional methods remain usable without modification?
+\item \textbf{Mechanism.} How much of the observed change can be reproduced by translating the recent tokens to new position indices? Once these indices are fixed, does the model benefit from the authentic older text?
+\item \textbf{Extension policy.} Can interpolation or a change to the rotary frequency base improve long-context prediction without additional training? What price does the same policy incur within the training range?
+\end{enumerate}
+
+The first question is the primary comparison. For the second and third, we use controlled changes to the inputs or positional computation. We report absolute perplexity alongside the percentage change. A model that makes equally poor predictions at both lengths would otherwise appear perfectly robust.
+
+\section{Scope and contribution}
+The project follows the Models and Research track of Introduction to Deep Learning, Topic 57. We implement the core operator of RoFormer and investigate its consequences on WikiText-2~\cite{wiki}. The controlled benchmark uses dense causal attention in a six-layer decoder. The original paper also investigated linear attention on a character-level corpus. Changes to the task, tokenizer, model size and attention kernel preclude a direct numerical comparison with that experiment.
+
+Our main contribution is a paired evaluation that holds the predicted tokens fixed across methods and lengths. We complement it with whole-article scoring, a decomposition of the change into two interventions, and an examination of individual predictions. We use three training seeds for the assigned methods. Additional models without explicit positions and with linear attention biases provide exploratory evidence from one seed.
+
+\section{Organization of the report}
+Chapters~\ref{ch:background} and~\ref{ch:methods} develop the attention equations and positional methods. Chapters~\ref{ch:data} and~\ref{ch:design} describe the data, training and evaluation. Chapter~\ref{ch:results} presents the quantitative results. Chapter~\ref{ch:diag} connects those results to position shifts, attention patterns and individual errors. Chapters~\ref{ch:discussion} and~\ref{ch:conclusion} discuss the limits of the evidence and possible follow-up studies.

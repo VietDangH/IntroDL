@@ -1,0 +1,248 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,booktabs,amsmath,graphicx}
+\definecolor{ink}{HTML}{142D40}
+\definecolor{green57}{HTML}{006C5D}
+\definecolor{paper}{HTML}{F9FAF7}
+\definecolor{warm}{HTML}{AD421D}
+\setbeamercolor{normal text}{fg=ink,bg=paper}
+\setbeamercolor{structure}{fg=green57}
+\setbeamercolor{frametitle}{fg=ink}
+\setbeamerfont{frametitle}{series=\bfseries,size=\Large}
+\setbeamertemplate{navigation symbols}{}
+\setbeamersize{text margin left=8mm,text margin right=8mm}
+\setbeamertemplate{frametitle}{\vspace{3mm}\raggedright\usebeamerfont{frametitle}\insertframetitle\par}
+\setbeamertemplate{footline}{\hspace{8mm}\color{green57}\scriptsize TOPIC 57\quad / \quad INTRODUCTION TO DEEP LEARNING\hfill WIKITEXT-2\quad / \quad\insertframenumber\hspace{8mm}\vspace{3mm}}
+\newcommand{\key}[1]{{\color{green57}\bfseries #1}}
+\newcommand{\lab}[1]{{\color{green57}\small\bfseries #1}\par\smallskip}
+\newcommand{\noteplain}[1]{\par\medskip{\footnotesize #1\par}}
+\newcommand{\stat}[2]{{\fontsize{29}{32}\selectfont\bfseries\color{#1}#2}\par}
+\renewcommand{\arraystretch}{1.22}
+\hypersetup{pdftitle={What happens when a Transformer trained on 256 tokens reads 512?}}
+\begin{document}
+\begin{frame}
+\lab{TRACK 2 \quad / \quad POSITIONAL EMBEDDINGS}
+\vspace{2mm}
+{\LARGE\bfseries What happens when a Transformer\\trained on 256 tokens reads 512?\par}
+\vspace{6mm}
+\begin{columns}[T,onlytextwidth]
+\column{.48\linewidth}
+\stat{green57}{+2.54\%}
+RoPE perplexity
+\column{.48\linewidth}
+\stat{warm}{+48.85\%}
+Sinusoidal perplexity
+\end{columns}
+\vspace{6mm}
+Same next tokens, three paired seeds and a frozen test protocol.
+\end{frame}
+
+\begin{frame}{Doubling the window changes two things}
+\lab{Consider one target word with 512 earlier tokens.}
+\medskip
+\begin{tabular}{@{}lccr@{}}
+\toprule
+Input & Older 256 & Recent 256 & Predict\\\midrule
+Short window & & IDs 0--255 & $x_t$\\
+Long window & IDs 0--255 & IDs 256--511 & $x_t$\\\bottomrule
+\end{tabular}
+\bigskip
+
+\key{Position shift}\quad The same recent words now occupy unseen positions.
+\medskip
+
+\key{Extra history}\quad Earlier words can supply clues or compete for attention.
+\bigskip
+
+Can the model tolerate the shift? Does it benefit from the extra text?
+\end{frame}
+
+\begin{frame}{Why a common shift cancels in RoPE}
+Each 64-dimensional head rotates 32 query and key pairs by angles
+$p\,10{,}000^{-2r/64}$ for $r=0,\ldots,31$. Values stay unchanged.
+\[
+\frac{(R(i)q)^\top R(j)k}{8}
+=\frac{q^\top R(j-i)k}{8}.
+\]
+\key{RoPE}\quad Adding the same offset to $i$ and $j$ leaves $j-i$ unchanged.
+
+\medskip
+\key{Sinusoidal}\quad Each position adds a different fixed vector to the input.
+
+\medskip
+\key{Learned absolute}\quad Each position selects a trained row. The table ends at ID 255.
+\noteplain{\href{https://arxiv.org/abs/2104.09864}{Su et al., RoFormer, \S3.2.2 and \S4.4.} We reproduce the rotary operator with dense causal attention. The original Enwik8 experiment used linear attention.}
+\end{frame}
+
+\begin{frame}{All nine models saw the same training budget}
+\begin{columns}[T,onlytextwidth]
+\column{.46\linewidth}
+\lab{Data and decoder}
+WikiText-2, 600 training articles\\[3pt]
+8,192 train-only BPE entries\\[3pt]
+6 layers, width 384, 6 heads\\[3pt]
+FFN width 1,536, zero dropout\\[3pt]
+16.94M parameters, or 17.04M with learned positions
+\column{.49\linewidth}
+\lab{Optimization}
+8,192 targets per update\\[3pt]
+2,048 updates, context 256\\[3pt]
+AdamW, peak rate $10^{-4}$\\[3pt]
+128 warmup steps, cosine decay\\[3pt]
+Final checkpoint selected by budget
+\end{columns}
+\bigskip
+\key{Seeds 17, 29 and 43.} Within each seed, the three methods shared backbone initialization and training order.
+\noteplain{The six new runs matched all 2,048 update hashes within each trio. Seed 17 has an 11-update trace and matching final sampler states.}
+\end{frame}
+
+\begin{frame}{RoPE led throughout validation monitoring}
+\begin{columns}[c,onlytextwidth]
+\column{.63\linewidth}
+\includegraphics[width=\linewidth]{figures/learning.png}
+\column{.35\linewidth}
+\lab{Validation perplexity}
+{\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Update & 256 & 2,048\\\midrule
+RoPE &604.43&180.82\\
+Sine &696.47&232.85\\
+Learned &789.38&303.58\\\bottomrule
+\end{tabular}}
+\end{columns}
+\medskip
+The final 256 updates still reduced perplexity by 1.45--2.41\%. The falling learning rate makes convergence hard to judge.
+\noteplain{Fixed monitor of 1,785 validation targets. Curves show mean loss and the range across seeds. The table exponentiates mean loss.}
+\end{frame}
+
+\begin{frame}{Every window predicts the same held-out token}
+\begin{columns}[T,onlytextwidth]
+\column{.47\linewidth}
+\stat{green57}{1,626}
+targets from 60 test articles
+
+\medskip
+At most 32 per article, stride 64. Each target has at least 512 preceding tokens.
+\column{.48\linewidth}
+\lab{Scoring rule}
+Keep only the last prediction for each history. Average negative log likelihood across targets and seeds before exponentiating.
+\end{columns}
+\bigskip
+\[
+\Delta_m=\overline{\ell}_{512,m}-\overline{\ell}_{256,m}
+\qquad\quad
+\%\text{ change}=100(e^{\Delta_m}-1)
+\]
+\noteplain{We locked the checkpoints, target order, policies and contrasts before test scoring. Each policy uses its own 256-token reference. Lower perplexity is better.}
+\end{frame}
+
+\begin{frame}{RoPE lost the least accuracy at twice the length}
+\begin{columns}[c,onlytextwidth]
+\column{.56\linewidth}
+\includegraphics[width=\linewidth]{figures/test.png}
+\column{.43\linewidth}
+{\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Test PPL & 256 & 512 & Change\\\midrule
+Sine &275.45&410.00&+48.85\%\\
+Learned &362.74&---&---\\
+Grid &346.83&375.40&+8.24\%\\
+\key{RoPE} &211.81&217.19&\key{+2.54\%}\\\bottomrule
+\end{tabular}}
+\end{columns}
+\medskip
+Native learned positions stop at 256. The grid interpolates learned rows at $255p/511$ at both lengths, changing the short baseline too.
+\noteplain{Shading spans the three seeds. The two panels use different vertical scales.}
+\end{frame}
+
+\begin{frame}{All three seeds favor RoPE over sinusoidal}
+\lab{Difference in loss changes, $\Delta_{\mathrm{RoPE}}-\Delta_{\mathrm{sine}}$}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrr@{}}
+\toprule
+Seed 17& Seed 29& Seed 43& Mean & Seed SD\\\midrule
+$-0.290$&$-0.340$&$-0.488$&\key{$-0.373$}&0.103\\\bottomrule
+\end{tabular*}
+
+\bigskip
+The paired 95\% article interval was \key{$[-0.424,-0.325]$ nats per token}. Seed 43 showed the largest effect, with sinusoidal perplexity reaching 456.56 at 512.
+
+\medskip
+Resampling the 60 articles 2,000 times preserves overlapping windows and seed pairings. The interval is conditional on these three trained trios.
+\end{frame}
+
+\begin{frame}{Shifting positions explains most of the sine penalty}
+\lab{Validation ablation on 1,712 matched predictions}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrr@{}}
+\toprule
+Change in loss, nats per token & Sinusoidal & RoPE\\\midrule
+Shift the same 256 tokens by 256 IDs & $+0.420$ & $\approx 0$\\
+Add the real prefix to the shifted suffix & $-0.027$ & $+0.024$\\
+Replace an unrelated prefix with the real one & $-0.031$ & $-0.021$\\\bottomrule
+\end{tabular*}
+\medskip
+
+\key{Sinusoidal}\quad Real history partly offset the shift in two seeds. It made the third seed worse.
+
+\medskip
+\key{RoPE}\quad Real history beat an unrelated prefix in all three seeds. The recent suffix alone still gave the lowest loss.
+\end{frame}
+
+\begin{frame}{The first unseen position already carries a cost}
+\begin{center}
+\includegraphics[width=.85\linewidth]{figures/boundary.png}
+\end{center}
+Moving the final query from ID 255 to 256 raised sinusoidal loss by 0.0186 nats. At ID 287 the penalty reached 0.2576 nats.
+\noteplain{Seed 17 validation only. The same 128 tokens move together across five offsets. RoPE changes only at numerical precision.}
+\end{frame}
+
+\begin{frame}{A flatter curve can hide weaker predictions}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Frozen policy & Test PPL at 256 & Test PPL at 512 & Change\\\midrule
+Native RoPE & 211.81 & 217.19 & $+2.54\%$\\
+Position interpolation & 235.43 & 236.31 & $+0.37\%$\\
+Static NTK & 212.09 & \key{215.33} & $+1.53\%$\\\bottomrule
+\end{tabular*}
+\bigskip
+
+\key{Position interpolation} halves every position. Its 512 perplexity exceeds native RoPE by 8.80\%.
+
+\medskip
+\key{Static NTK} changes the base to $10{,}000\cdot 2^{64/62}$. It lowered 512 perplexity by 0.85\% overall and helped in all three seeds.
+\noteplain{Both use the same weights at every length without fine-tuning. \href{https://arxiv.org/abs/2306.15595}{Chen et al. (2023)} and \href{https://arxiv.org/abs/2309.00071}{Peng et al. (2024), Appendix A.2.}}
+\end{frame}
+
+\begin{frame}{Which predictions changed?}
+\lab{RoPE validation examples, ranked by three-seed change in loss}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrr@{}}
+\toprule
+Rank & Target & $P$ at 256 & $P$ at 512 & Loss change\\\midrule
+Largest gain & \texttt{his} & 0.00419 & 0.0101 & $-0.877$\\
+Median & \texttt{ences} & 0.532 & 0.524 & $+0.015$\\
+Largest harm & comma & 0.110 & 0.0458 & $+0.872$\\\bottomrule
+\end{tabular*}
+\medskip
+
+Earlier text contained \emph{MacLaren and his companions}. When the suffix ended with \emph{MacLaren and}, the model assigned more probability to \emph{his}. Repetition may have helped.
+
+\medskip
+The comma after a list of game titles became less likely for every seed.
+\noteplain{Probabilities are geometric means. The extremes illustrate individual outcomes. The evidence cannot establish retrieval of a distant fact.}
+\end{frame}
+
+\begin{frame}{What the comparison establishes}
+\lab{Under a guaranteed 512-token history}
+RoPE was the strongest assigned method. Static NTK gave a small further improvement. The native learned table needs an explicit extension policy.
+
+\bigskip
+\lab{Under ordinary block scoring}
+Across all 327,794 test transitions, RoPE perplexity fell 0.27\%. Resets and short histories dilute the penalty seen on full windows.
+
+\bigskip
+\lab{Scope of the evidence}
+One corpus, three seeds and one training budget. Tolerating a position shift is different from using older text to improve predictions.
+\noteplain{The report, source package and Colab notebook include the protocol, raw losses, paired uncertainty estimates and reproduction instructions.}
+\end{frame}
+\end{document}

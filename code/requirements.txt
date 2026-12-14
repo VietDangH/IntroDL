@@ -1,0 +1,4 @@
+torch>=2.9,<3
+tokenizers==0.23.3
+pyarrow>=18,<24
+matplotlib>=3.9,<4

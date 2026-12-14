@@ -1,0 +1,9 @@
+A language model trained on blocks of 256 tokens may accept a longer sequence while making poorer predictions from it. Two changes occur when the input window doubles. The most recent words move to unfamiliar positions, and older words become available to the attention mechanism. This study examines the two effects separately in a small causal Transformer.
+
+We reproduce the query and key rotations of RoFormer in a six-layer decoder with dense causal attention. We compare sinusoidal, learned absolute and rotary position embeddings on WikiText-2 using the same tokenizer, architecture and supervised exposure. Each of three paired training seeds contributes one model per method. Each model receives 16,777,216 next-token targets. We fix the evaluation protocol before scoring the test split and compare identical predictions under different history lengths.
+
+Across 1,626 held-out targets, doubling the context raised sinusoidal perplexity from 275.45 to 410.00 and rotary perplexity from 211.81 to 217.19. The difference between the two loss changes was $-0.373$ nats per target, with a paired 95\% article bootstrap interval of $[-0.424,-0.325]$ conditional on the trained models. The learned table ended at index 255. A separate interpolation policy extended it to 512 positions and yielded perplexities of 346.83 and 375.40 at the two lengths.
+
+Validation interventions explain an important part of the contrast. Translating a fixed suffix increased sinusoidal loss by 0.420 nats and left rotary predictions nearly unchanged. Although the rotary model preferred an authentic prefix to an unrelated one, it performed best on average with the suffix alone. Static NTK scaling reduced rotary perplexity at 512 by a further 0.85\%. These findings distinguish stability under position shifts from the ability to benefit from distant information.
+
+\medskip\noindent\textbf{Keywords:} causal language modeling, position embeddings, RoPE, length extrapolation, WikiText-2.

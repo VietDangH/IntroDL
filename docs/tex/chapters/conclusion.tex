@@ -1,0 +1,10 @@
+\chapter{Conclusion and Future Work}\label{ch:conclusion}
+\section{Conclusion}
+This project reproduced RoFormer's query and key rotation and compared it with two absolute position methods in a common WikiText-2 decoder. At twice the training length, native RoPE incurred a 2.54\% increase in matched test perplexity, compared with 48.85\% for sinusoidal encoding. All three paired seeds favored RoPE in the change in loss. The native learned table could not represent the required indices. Under a separately evaluated interpolation policy, its perplexity increased by 8.24\% from its own short baseline.
+
+The most informative finding concerns the distinction between shifting and extending a history. Moving the recent tokens to a new origin accounted for much of the sinusoidal penalty. The same operation left rotary predictions stable. Yet providing older text to the rotary model slightly worsened its average prediction, even though the authentic prefix was preferable to an unrelated one. Robustness to an index shift and useful exploitation of extra context are distinct capabilities.
+
+Among the two frozen rotary extensions, static NTK scaling improved absolute 512-token perplexity modestly in each seed. Uniform interpolation produced a flatter curve while weakening prediction at both lengths. These outcomes show why an extrapolation study should report absolute losses, within-policy changes and a matched reference at the training length.
+
+\section{Future work}
+A direct next question is whether the extra context helps specifically where it is needed. A future study could construct matched examples in which a distant entity changes and the recent suffix remains exactly the same, then measure the change in the relative probability of the two possible continuations. A separate study with additional paired seeds could quantify how reliably the small static NTK advantage survives retraining. Both questions require new evidence beyond the present course comparison.
