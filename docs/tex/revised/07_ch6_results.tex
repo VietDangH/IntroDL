@@ -1,0 +1,142 @@
+\chapter{Experimental Results}\label{ch:results}
+
+This chapter reports how well each model predicts held-out text when
+the context grows from 256 tokens, the training length, to 512 tokens.
+Section~\ref{sec:test} uses the matched protocol, in which the same
+targets are predicted with exactly $C$ preceding tokens
+(Section~\ref{sec:matched}). Section~\ref{sec:blocks} scores every
+token of every test article (Section~\ref{sec:blockprotocol}).
+
+All numbers follow the conventions of Section~\ref{sec:stats}.
+Loss is the negative log-likelihood (NLL) of the correct next token,
+measured in nats (natural logarithm). Perplexity (PPL) is the exponential
+of the mean NLL, so lower values are better. A perplexity of 100 means
+that the model is, on average, as uncertain as a uniform choice among
+100 tokens. Every reported value averages NLL over the three paired
+training seeds before exponentiating. A 95\% interval comes from the
+paired article bootstrap: the 60 articles are resampled together for
+all methods and lengths, so the interval reflects which articles happened
+to be in the test split, conditional on the trained models.
+
+\section{Matched Test Results}\label{sec:test}
+
+Table~\ref{tab:test} lists matched test perplexity at four context
+lengths for 1,626 targets from 60 articles. Each row is a
+\emph{policy}, meaning a trained model together with the way it assigns
+positions at inference time:
+\begin{itemize}[itemsep=1pt]
+  \item \textbf{Sinusoidal}, \textbf{Learned} and \textbf{RoPE} are the
+  three native methods. The learned table has rows only for positions
+  0--255, so it has no score at 384 or 512.
+  \item \textbf{Learned grid} uses the same learned model with a 512-row
+  table interpolated from the trained one, $u_p=255p/511$
+  (Eq.~\eqref{eq:grid}). The grid is used at every length, including
+  128 and 256.
+  \item \textbf{RoPE + PI} and \textbf{RoPE + NTK} reuse the RoPE weights
+  with Position Interpolation and static NTK scaling
+  (Section~\ref{sec:extensions}), also at every length. They are
+  discussed in Section~\ref{sec:extension-results}.
+\end{itemize}
+The column $g_m$ is the percentage change in perplexity from 256 to 512
+tokens under the same policy (Eq.~\eqref{eq:delta-m}). Its interval is
+the 95\% article interval for that change.
+
+\measure{test}{Matched test perplexity}{
+Perplexity is the exponential of the NLL averaged over 1,626 targets from 60 articles and three paired seeds (Eq.~\eqref{eq:ppl}).
+$g_m$ is the change from 256 to 512 tokens under the same policy, with
+its 95\% article interval. A dash marks a length the native learned
+table cannot represent.}{test}
+
+\fig{matched}{Matched perplexity across context lengths}{
+Validation (left, 1,712 targets) and test (right, 1,626 targets) use the
+same vertical scale. Lines show perplexity from the NLL averaged over three seeds
+(Eq.~\eqref{eq:ppl}), and shading spans
+the per-seed range. The solid learned line stops at 256, the end of its
+positional table. The dashed line uses the interpolated grid at every
+length.}
+
+\paragraph{Performance within the training length.}
+At 256 tokens RoPE has the lowest perplexity (93.24), followed by
+sinusoidal embeddings (116.65) and native learned embeddings (133.04).
+Doubling the context from 128 to 256 tokens changed matched perplexity
+little: RoPE improved from 93.82 to 93.24 and learned embeddings from
+133.20 to 133.04, while sinusoidal perplexity rose slightly from 116.18
+to 116.65. These are averages. Earlier text can still help individual
+predictions, and the panel was not built to contain targets that need
+distant evidence. It only requires at least 512 preceding tokens.
+
+\paragraph{Performance beyond the training length.}
+At 512 tokens every native model that can run is worse than at 256.
+Sinusoidal perplexity rises by 89.38\% (116.65 to 220.91) and RoPE
+perplexity by 30.23\% (93.24 to 121.43). The two methods also degrade
+at different lengths. Most of the sinusoidal increase has already
+happened at 384 tokens (207.58), whereas RoPE changes little up to 384
+(101.85) and degrades mainly between 384 and 512
+(Figure~\ref{fig:matched}).
+
+\paragraph{Primary contrast.}
+Our pre-specified comparison is $D$ in Eq.~\eqref{eq:primary}: RoPE's
+increase in NLL from 256 to 512 minus the sinusoidal increase. A
+negative $D$ means that RoPE degrades less. On the test panel
+\[
+D=-0.374 \text{ nats per target},\qquad
+95\%\text{ interval } [-0.464,\,-0.289],
+\]
+with a standard deviation (SD) of 0.039 across the three per-seed values
+$\Delta_{\mathrm{RoPE},s}-\Delta_{\mathrm{sin},s}$. The direction is the
+same in every seed. RoPE's loss rose by 0.238--0.306 nats and the
+sinusoidal loss by 0.630--0.647 nats. Per-seed values are in
+Appendix~\ref{app:seed}.
+
+\paragraph{Learned grid.}
+The interpolated table's perplexity rises only $5.00\%$ from 256 to 512,
+far less than for sinusoidal embeddings or native RoPE, but a small
+relative change does not mean good predictions. At 512 its
+perplexity (148.77) is still higher than native RoPE's (121.43). The
+grid also starts from a weaker baseline. At 256 tokens it is 0.063 nats
+worse than the native learned table on the same targets (95\% interval
+$[0.040,\,0.086]$). This cost comes from the interpolation itself,
+because both rows use the same trained model.
+
+\section{Whole-Article Evaluation}\label{sec:blocks}
+
+Matched evaluation looks at selected targets with a fixed history. Block
+evaluation instead scores all 327,794 next-token predictions in the 60
+test articles. Each article is cut into consecutive, non-overlapping
+blocks of 256 or 512 tokens (Chapter~\ref{ch:data}). Within a block,
+the $k$-th prediction conditions only on the $k$ tokens before it in
+that block, so the history restarts at each block boundary. In Table~\ref{tab:blocks}, $\Delta\%$ is the change
+in perplexity from 256-token to 512-token blocks,
+$100(\mathrm{PPL}_{512}/\mathrm{PPL}_{256}-1)$.
+
+\measure{blocks}{Block evaluation perplexity}{
+All 327,794 within-article test predictions; NLL averaged over predictions and three seeds, then exponentiated.
+$\Delta\%$ is the change in perplexity from 256-token to 512-token blocks.
+A dash marks an unsupported length.}{blocks}
+
+Moving to 512-token blocks raises perplexity by 27.28\% for sinusoidal
+embeddings and by 3.70\% for RoPE. The learned grid improves slightly
+($-0.99\%$), but its perplexity (141.56) remains far above RoPE's
+(98.51). The grid's small gain on whole articles coexists with a loss on
+the matched 512-token targets.
+
+These changes are much smaller than in Table~\ref{tab:test} because the
+two protocols measure different quantities. Longer blocks have two
+opposite effects:
+\begin{itemize}[itemsep=1pt]
+  \item \emph{Fewer resets.} The first half of a 512-token block
+  (positions 0--255) behaves like a 256-token block, while the
+  predictions that follow keep up to 512 tokens of history instead of
+  restarting.
+  \item \emph{Unseen positions.} Only predictions at positions 256--511
+  use position indices beyond the training range.
+\end{itemize}
+The block score averages both kinds of prediction. It therefore measures
+overall language modeling quality under a given segmentation, not the
+effect of extrapolation at a fixed context length. The matched protocol
+answers the latter question.
+
+\takeaway{RoPE gives the best perplexity at the training length and
+degrades much less than sinusoidal embeddings when the context doubles
+($D=-0.374$ nats). Even so, native RoPE is 30\% worse at 512 tokens than
+at 256 tokens, so the additional context does not help on average.}

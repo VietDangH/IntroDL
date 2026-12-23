@@ -1,0 +1,96 @@
+\chapter{Historical NoPE and ALiBi Controls}\label{app:controls}
+
+This appendix reports two further position methods trained in an early,
+exploratory phase of the project: no positional encoding (NoPE) and
+attention with linear biases (ALiBi). They were trained only under the
+earlier configuration of Appendix~\ref{sec:sensitivity}, with one seed,
+and evaluated only on validation data. They were not retrained with the
+final configuration, so they are not part of the main comparison. Their
+implementations remain in the source code.
+
+\section{Methods}
+
+\paragraph{NoPE.} The decoder uses token embeddings and the causal mask
+of Eq.~\eqref{eq:mask} only. There is no position table, rotation or
+distance bias. The model can still infer word order, because the causal
+mask lets each position see a different number of earlier tokens
+(Section~\ref{sec:order}). No position index enters the computation, so
+shifting all positions has no effect.
+
+\paragraph{ALiBi.} ALiBi~\cite{press} adds no position vectors. Instead,
+each head $h$ subtracts a penalty proportional to the distance between
+query $i$ and key $j$ from the attention score:
+\begin{equation}
+    s^{(h)}_{ij}=\frac{q_i^\top k_j}{\sqrt{d_h}}-m_h\,(i-j)+M_{ij}.
+    \label{eq:alibi}
+\end{equation}
+The slope $m_h$ sets how quickly attention to distant keys is suppressed.
+For six heads we follow Press et al.'s rule for head counts that are not
+powers of two, which gives the slopes $1/4,1/16,1/64,1/256,1/2,1/8$ in
+head order. With equal content scores, a key 32 tokens farther away
+keeps a fraction $\exp(-32m_h)$ of the attention weight: about
+$1\times10^{-7}$ for the steepest head ($m_h=1/2$) and 0.88 for the
+flattest ($m_h=1/256$). The penalty depends only
+on the distance $i-j$, so, as for RoPE, a uniform shift has no effect.
+
+\section{Setup}
+
+All four models in Table~\ref{tab:controls} use training seed 17 and the
+earlier configuration: 2,048 updates of 8,192 targets, a peak learning
+rate of $10^{-4}$ with cosine decay, AdamW $\beta=(0.9,0.95)$ and no
+dropout. NoPE and ALiBi started from the same backbone initialization and
+saw the same training order as the sinusoidal and RoPE models of that
+seed, which are included for comparison. All models were scored on the
+matched validation panel (1,712 targets from 60 articles). None of them
+was evaluated on the test split.
+
+\begin{table}[htbp]
+\centering\small
+\caption[Historical controls on validation data]{Historical controls on
+validation data, earlier configuration, seed 17. Perplexity on the same
+1,712 matched validation targets at each context length. The last two
+columns give the change in perplexity from 256 to 512 tokens and its
+95\% article interval. These values are not comparable with the final
+results in Chapters~\ref{ch:results} and~\ref{ch:diag}.}
+\label{tab:controls}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}\toprule
+Method & 128 & 256 & 384 & 512 & Change & 95\% interval\\\midrule
+Sinusoidal & 245.24 & 257.00 & 350.10 & 362.13 & $+40.91\%$ & $[34.49,\,48.41]$\\
+RoPE & 199.84 & 199.19 & 201.92 & 204.01 & $+2.42\%$ & $[1.62,\,3.34]$\\
+NoPE & 231.30 & 233.88 & 235.73 & 237.13 & $+1.39\%$ & $[0.42,\,2.38]$\\
+ALiBi & 196.40 & 195.77 & 195.47 & 195.41 & $-0.18\%$ & $[-0.32,\,-0.04]$\\
+\bottomrule\end{tabular*}
+\end{table}
+
+\section{Results}
+
+\paragraph{Perplexity.} ALiBi had the lowest perplexity at every length,
+and its perplexity did not rise from 256 to 512 tokens. NoPE also changed
+little ($+1.39\%$), but its perplexity was about 17\% higher than RoPE's
+at 256 tokens (233.88 against 199.19). A small length penalty can
+therefore come with worse predictions overall. Sinusoidal embeddings
+degraded most, as in the final study.
+
+\paragraph{Attention to the added text.} For one target per article
+(60 queries), we measured the share of attention that the final query of
+a 512-token input places on its older half, distances 256--511. If
+attention were spread evenly over all visible keys, this share would be
+50\%. Averaged over layers and heads it was 49.20\% for sinusoidal
+embeddings, 46.54\% for NoPE, 44.25\% for RoPE and only 4.73\% for
+ALiBi, whose 36 heads ranged from 0\% to 27\%.
+
+\paragraph{Interpretation.} ALiBi's stable average perplexity fits with
+its distance penalty, which keeps most attention on recent tokens. We did
+not measure how the prefix changed its individual predictions, and the
+attention shares are descriptive, so they do not show why its perplexity
+stayed stable. Stable perplexity also does not show that the model uses
+the longer context.
+
+\paragraph{Limitations.} These results come from one seed, validation
+data only and the earlier configuration. In that configuration RoPE's
+512-token penalty was small ($+2.42\%$ for seed 17), whereas in the final
+configuration adding the prefix raised RoPE's validation loss by 0.301
+nats, about 35\% in perplexity (Section~\ref{sec:offsets}). Because the
+training configuration changes the length penalty this strongly
+(Appendix~\ref{sec:sensitivity}), the ranking in Table~\ref{tab:controls}
+may not hold under the final configuration.

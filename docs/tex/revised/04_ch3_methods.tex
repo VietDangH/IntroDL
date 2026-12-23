@@ -1,0 +1,341 @@
+\chapter{Positional Encoding Methods}
+\label{ch:methods}
+
+
+
+\setlength{\abovedisplayskip}{6pt}
+\setlength{\belowdisplayskip}{6pt}
+\section{Sinusoidal Embeddings}
+
+Sinusoidal positional encoding, introduced by
+Vaswani et al.~\cite{vaswani}, represents each token
+position using a fixed vector of sine and cosine functions
+at different frequencies.
+
+Let $p$ denote the token position and $d$ the embedding
+dimension. The positional vector $P_p$ is defined as
+\begin{equation}
+\begin{aligned}
+    P_{p,2r} &= \sin\left(\frac{p}{10000^{2r/d}}\right),\\
+    P_{p,2r+1} &= \cos\left(\frac{p}{10000^{2r/d}}\right),
+\end{aligned}
+\label{eq:sin}
+\end{equation}
+where $r=0,1,\ldots,d/2-1$ and $\omega_r=10000^{-2r/d}$.
+The implementation stores all sine coordinates followed by all cosine
+coordinates. This fixed permutation of the displayed convention
+preserves positional inner products.
+
+The positional vector is added to the token embedding:
+\begin{equation}
+    H_p^{(0)} = E[x_p] + P_p.
+\end{equation}
+
+Different frequencies allow the encoding to represent
+positional information at multiple scales, without introducing
+additional trainable parameters.
+
+An important property of sinusoidal encoding is that the
+inner product between two positional vectors depends only
+on their relative distance.
+
+\begin{equation}
+  P_i^\top P_j = \sum_{r=0}^{d/2-1}\cos\big((j-i)\,\omega_r\big).
+  \label{eq:sininner}
+\end{equation}
+
+The actual attention score also depends on content. With column vectors $e_i=E[x_i]$ and $P_i$ in the same coordinate convention,
+$q_i=W_Q^\top(e_i+P_i)$ and $k_j=W_K^\top(e_j+P_j)$ when we omit
+pre-normalization and dropout for illustration. With $W_Q,W_K\in\R^{d\times d_h}$
+and $A=W_QW_K^\top$, the unscaled dot product is
+
+\begin{equation}
+  (e_i + P_i)^\top A\,(e_j + P_j)
+  = \underbrace{e_i^\top A e_j}_{\text{token--token}}
+  + \underbrace{e_i^\top A P_j + P_i^\top A e_j}_{\text{token--position}}
+  + \underbrace{P_i^\top A P_j}_{\text{position--position}} .
+  \label{eq:cross}
+\end{equation}
+The mixed terms depend on absolute indices, and a general matrix $A$ need not preserve the distance dependence of $P_i^\top P_j$. Thus the existence of a sinusoidal vector at each index does not ensure that a learned attention head generalizes beyond index 255.
+
+\section{Learned Absolute Embeddings}\label{sec:learned}
+
+Learned absolute positional encoding assigns a trainable
+embedding vector to each position. Given a positional
+table $L\in\mathbb{R}^{N\times d}$, where $N$ is the
+maximum supported sequence length and $d$ is the embedding
+dimension, the input representation is
+\begin{equation}
+    H_p^{(0)} = E[x_p]+L_p.
+\end{equation}
+
+Unlike sinusoidal encoding, positional vectors are learned
+during training rather than defined by fixed mathematical
+functions. This allows the model to learn position-specific
+representations but limits its application to positions
+within the trained table.
+
+To support longer sequences without retraining, linear
+interpolation can be used to extend the positional table.
+Given a new table size $N'>N$, each new position $p$ is
+mapped to a fractional position in the original table:
+\begin{equation}
+    u_p=\frac{(N-1)p}{N'-1}.
+\end{equation}
+
+The new positional vector is obtained by interpolating
+between the two nearest rows:
+\begin{equation}
+\begin{aligned}
+    i &= \lfloor u_p\rfloor,\\
+    j &= \min(i+1,N-1),\\
+    \alpha &= u_p-i,\\
+    \widetilde L_p &= (1-\alpha)L_i+\alpha L_j.
+\end{aligned}
+\label{eq:grid}
+\end{equation}
+
+This approach extends the positional table while preserving
+its endpoints. However, it also modifies positional
+representations within the original training range.
+Therefore, interpolated embeddings should be evaluated
+separately from native learned embeddings.
+
+\section{Rotary Position Embedding (RoPE)}
+
+Rotary Position Embedding (RoPE), introduced by
+Su et al.~\cite{su}, incorporates positional information
+by rotating query and key vectors rather than adding
+positional vectors to token embeddings.
+
+The objective is to encode absolute positions in such
+a way that the resulting inner product depends on the
+relative position between tokens.
+
+\subsection{Rotation in Two Dimensions}
+
+Consider a two-dimensional vector
+$z=(z_1,z_2)^\top$. A counterclockwise rotation
+by an angle $\phi$ is defined as
+\begin{equation}
+    R(\phi) =
+    \begin{pmatrix}
+        \cos\phi & -\sin\phi\\
+        \sin\phi & \cos\phi
+    \end{pmatrix}.
+    \label{eq:rot2}
+\end{equation}
+
+To encode position $p$, RoPE rotates the vector
+by an angle $p\theta$, where $\theta$ is a fixed
+angular frequency:
+\begin{equation}
+    \begin{pmatrix}
+        z'_1\\
+        z'_2
+    \end{pmatrix}
+    =
+    \begin{pmatrix}
+        \cos(p\theta) & -\sin(p\theta)\\
+        \sin(p\theta) & \cos(p\theta)
+    \end{pmatrix}
+    \begin{pmatrix}
+        z_1\\
+        z_2
+    \end{pmatrix}.
+\end{equation}
+
+The rotation changes the direction of the vector
+while preserving its magnitude. Positional information
+is therefore encoded in its rotation angle.
+
+\subsection{General Form}
+
+For an attention head of even dimension $d_h$,
+RoPE divides each query and key vector into $d_h/2$
+pairs of coordinates. Each pair is rotated independently
+using a different angular frequency:
+\begin{equation}
+    \theta_r=10000^{-2(r-1)/d_h},
+    \qquad r=1,\ldots,d_h/2.
+\end{equation}
+
+The complete rotation is the block-diagonal matrix of these pairwise
+rotations, following RoFormer~\cite{su}:
+\begin{equation}
+    \mathcal{R}(p)=\operatorname{diag}\big(R(p\theta_1),\,R(p\theta_2),\,
+    \ldots,\,R(p\theta_{d_h/2})\big),
+\label{eq:rotary}
+\end{equation}
+where each $R(p\theta_r)$ is the $2\times2$ rotation of
+Eq.~\eqref{eq:rot2} acting on coordinates $2r-1$ and $2r$.
+
+Given the projected query $q_i$ and key $k_j$,
+their position-encoded representations become
+\begin{equation}
+    \widetilde q_i=\mathcal{R}(i)q_i,
+    \qquad
+    \widetilde k_j=\mathcal{R}(j)k_j.
+\end{equation}
+
+Value vectors remain unchanged. Figure~\ref{fig:rotate}
+illustrates how RoPE rotates individual coordinate pairs.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[>=Stealth,font=\small]
+
+% Two-dimensional rotation
+\begin{scope}[xshift=0cm]
+
+    \draw[->,gray] (-0.5,0)--(3.1,0)
+        node[right] {$z_1$};
+    \draw[->,gray] (0,-0.3)--(0,2.9)
+        node[above] {$z_2$};
+
+    \draw[navy,very thick,->]
+        (0,0)--(25:2.5)
+        node[right] {$z$};
+
+    \draw[rust,very thick,->]
+        (0,0)--(65:2.5)
+        node[above right] {$z'$};
+
+    \draw[teal,thick,->]
+        (25:1.0) arc (25:65:1.0);
+
+    \node[teal] at (45:1.4) {$p\theta_r$};
+
+    \draw[dashed,gray]
+        (25:2.5)--({2.5*cos(25)},0);
+
+    \draw[dashed,gray]
+        (65:2.5)--({2.5*cos(65)},0);
+
+    \node at (1.4,-0.75)
+        {Rotation of one coordinate pair};
+
+\end{scope}
+
+% Higher-dimensional representation
+\begin{scope}[xshift=5cm]
+
+    \node at (2.0,2.8) {Query / Key};
+
+    \foreach \i/\col/\lab in {
+        0/navy/$z_1$,
+        1/navy/$z_2$,
+        2/teal/$z_3$,
+        3/teal/$z_4$,
+        5/rust/$z_{d_h-1}$,
+        6/rust/$z_{d_h}$}{
+        \node[
+            draw=\col,
+            fill=\col!15,
+            minimum width=0.68cm,
+            minimum height=0.55cm,
+            inner sep=1pt
+        ] at (0.68*\i,2.1) {\lab};
+    }
+
+    \node at (2.72,2.1) {$\cdots$};
+
+    \draw[->,thick] (0.34,1.75)--(0.34,0.75)
+        node[midway,right] {\scriptsize $p\theta_1$};
+
+    \draw[->,thick] (1.70,1.75)--(1.70,0.75)
+        node[midway,right] {\scriptsize $p\theta_2$};
+
+    \draw[->,thick] (3.74,1.75)--(3.74,0.75)
+        node[midway,right]
+        {\scriptsize $p\theta_{d_h/2}$};
+
+    \foreach \i/\col/\lab in {
+        0/navy/$z'_1$,
+        1/navy/$z'_2$,
+        2/teal/$z'_3$,
+        3/teal/$z'_4$,
+        5/rust/$z'_{d_h-1}$,
+        6/rust/$z'_{d_h}$}{
+        \node[
+            draw=\col,
+            fill=\col!25,
+            minimum width=0.68cm,
+            minimum height=0.55cm,
+            inner sep=1pt
+        ] at (0.68*\i,0.4) {\lab};
+    }
+
+    \node at (2.72,0.4) {$\cdots$};
+
+    \node at (2.0,-0.35) {Position-encoded Query / Key};
+
+\end{scope}
+
+\end{tikzpicture}
+\caption[Rotation of query and key pairs]{Illustration of rotary position embedding,
+based on Su et al.~\cite{su}.}
+\label{fig:rotate}
+\end{figure}
+
+\subsection{Relative Position Property}\label{sec:relative}
+
+Rotation matrices satisfy the following identities:
+\begin{equation}
+    R(\phi)^\top=R(-\phi),
+    \qquad
+    R(\phi)R(\psi)=R(\phi+\psi).
+\end{equation}
+
+Consequently, the product of two rotary transformations
+depends only on their relative position:
+\begin{equation}
+    \mathcal{R}(i)^\top\mathcal{R}(j)
+    =\mathcal{R}(j-i).
+\end{equation}
+
+With the causal mask from Eq.~\eqref{eq:mask}, the attention score is
+\begin{align}
+    s_{ij}
+    &=\frac{\widetilde q_i^\top\widetilde k_j}
+            {\sqrt{d_h}}+M_{ij}\nonumber\\
+    &=\frac{q_i^\top\mathcal{R}(i)^\top
+            \mathcal{R}(j)k_j}
+            {\sqrt{d_h}}+M_{ij}\nonumber\\
+    &=\frac{q_i^\top\mathcal{R}(j-i)k_j}
+            {\sqrt{d_h}}+M_{ij}.
+    \label{eq:relative}
+\end{align}
+
+Although queries and keys are rotated according to their
+absolute positions, their positional interaction depends
+only on the relative displacement $j-i$.
+
+A uniform shift of all position indices preserves this
+displacement:
+\begin{equation}
+    (j+a)-(i+a)=j-i.
+\end{equation}
+
+For a fixed input sequence and attention mask, this
+property preserves attention scores and outputs across
+all Transformer layers in exact arithmetic.
+
+However, translation invariance does not guarantee
+successful length extrapolation, since longer sequences
+introduce previously unseen relative distances and
+additional attention interactions.
+
+\section{Inference-Time Extensions of RoPE}
+\label{sec:extensions}
+
+We apply both extensions to frozen RoPE checkpoints. Chen et al.~\cite{pi} fine-tuned their models after rescaling positions. Here we evaluate the immediate effect of the transformation alone. Position Interpolation (PI) divides the index by $s=512/256=2$. The resulting positions $p'=p/2$ span $[0,255.5]$ in half steps. Halving every frequency also changes the phase difference between adjacent tokens.
+
+Static NTK scaling~\cite{yarn} raises the rotary base $b=10000$. The
+fastest pair keeps its frequency, and only the slowest pair is slowed by the full factor $s$:
+\begin{equation}
+  b' = b\, s^{d_h/(d_h-2)},
+  \qquad \frac{\theta'_r}{\theta_r} = 2^{-(r-1)/31}\quad (d_h=64,\ s=2).
+  \label{eq:ntk}
+\end{equation}
+The ratio follows by substituting $b'$ into $\theta'_r=(b')^{-2(r-1)/d_h}$ for $r=1,\ldots,32$. NTK denotes the scaling rule. No kernel is computed.

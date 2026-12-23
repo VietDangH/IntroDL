@@ -1,0 +1,99 @@
+\documentclass[11pt,a4paper,oneside]{report}
+\usepackage[T5,T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern,amsmath,amssymb,bm,booktabs,tabularx}
+\newcommand{\vn}[1]{{\fontencoding{T5}\selectfont #1}}
+\usepackage[margin=25mm,headheight=16pt,headsep=8mm,footskip=13mm]{geometry}
+\usepackage{graphicx,caption,fancyhdr,microtype,tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds}
+\usepackage{algorithm,algpseudocode,enumitem}
+\usepackage{etoolbox}
+
+
+\pretocmd{\thebibliography}{\clearpage\phantomsection\addcontentsline{toc}{chapter}{References}}{}{}
+\makeatletter
+\patchcmd{\@makechapterhead}{50\p@}{4\p@}{}{}
+\patchcmd{\@makechapterhead}{20\p@}{7\p@}{}{}
+\patchcmd{\@makechapterhead}{40\p@}{17\p@}{}{}
+\patchcmd{\@makechapterhead}{\Huge}{\huge}{}{}
+\patchcmd{\@makeschapterhead}{50\p@}{4\p@}{}{}
+\patchcmd{\@makeschapterhead}{40\p@}{17\p@}{}{}
+\makeatother
+\usepackage{url,upquote}
+\usepackage[hidelinks,bookmarksnumbered,pdfpagelabels,
+ pdftitle={Positional Embeddings and Sequence Length Extrapolation in Transformers}]{hyperref}
+\definecolor{navy}{HTML}{17436A}
+\definecolor{teal}{HTML}{00776E}
+\definecolor{rust}{HTML}{AB471F}
+\graphicspath{{figures/}}
+\captionsetup{font=small,labelfont=bf,margin=5pt}
+\captionsetup[table]{position=top,skip=7pt}
+\setlength{\parindent}{1.5em}
+\setlength{\parskip}{1.4pt}
+\setlength{\emergencystretch}{1.5em}
+\renewcommand{\arraystretch}{1.15}
+\linespread{1.035}
+\setcounter{tocdepth}{2}
+\setcounter{secnumdepth}{3}
+\renewcommand{\topfraction}{0.88}
+\renewcommand{\textfraction}{0.1}
+\renewcommand{\floatpagefraction}{0.78}
+\raggedbottom
+\clubpenalty=9000\widowpenalty=9000\displaywidowpenalty=9000
+\pagestyle{fancy}\fancyhf{}
+\renewcommand{\chaptermark}[1]{\markboth{\chaptername\ \thechapter.\ #1}{}}
+\fancyhead[L]{\small\nouppercase{\leftmark}}\fancyhead[R]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\bibname}{References}
+\newcommand{\PPL}{\operatorname{PPL}}
+\newcommand{\LN}{\operatorname{LN}}
+\newcommand{\softmax}{\operatorname{softmax}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\na}{\textemdash}
+\newcommand{\fig}[4][1]{\begin{figure}[htbp]\centering
+\includegraphics[width=#1\linewidth]{#2}\caption[#3]{#3. #4}\label{fig:#2}\end{figure}}
+\newcommand{\measure}[4]{\begin{table}[htbp]\centering\small
+\caption[#2]{#2. #3}\label{tab:#1}\input{tables/#4}\end{table}}
+% Additions for the revised chapters
+\usepackage{array}
+\newcommand*\circled[1]{\tikz[baseline=(c.base)]\node[shape=circle,draw,inner sep=0.6pt,font=\scriptsize](c){#1};}
+\newcommand{\takeaway}[1]{\par\medskip\noindent
+  \fbox{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}{\textbf{Takeaway.} #1}}%
+  \par\medskip}
+\begin{document}
+\hypersetup{pageanchor=false}
+\input{front/cover}
+\clearpage\pagenumbering{roman}\hypersetup{pageanchor=true}
+\chapter*{Abstract}\markboth{Abstract}{}
+\addcontentsline{toc}{chapter}{Abstract}
+\input{revised/01_abstract}
+\tableofcontents
+\chapter*{List of Figures}\markboth{Figures and Tables}{}
+\addcontentsline{toc}{chapter}{List of Figures}
+\makeatletter\@starttoc{lof}\makeatother
+\bigskip
+\phantomsection\addcontentsline{toc}{chapter}{List of Tables}
+{\huge\bfseries List of Tables\par}\medskip
+\makeatletter\@starttoc{lot}\makeatother
+\clearpage\pagenumbering{arabic}
+\input{revised/02_ch1_introduction}
+\input{revised/03_ch2_background}
+\input{revised/04_ch3_methods}
+\input{revised/05_ch4_dataset}
+\input{revised/06_ch5_methodology}
+\input{revised/07_ch6_results}
+\input{revised/08_ch7_analysis}
+\input{revised/09_ch8_ch9_discussion_conclusion}
+\clearpage
+\begingroup\small
+\bibliographystyle{unsrt}
+\bibliography{references}
+\endgroup
+\clearpage\appendix
+\renewcommand{\chaptermark}[1]{\markboth{Appendix \thechapter.\ #1}{}}
+\input{chapters/appendix}
+\input{revised/10_supplement}
+\input{revised/11_nope_alibi}
+\end{document}

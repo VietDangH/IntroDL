@@ -1,0 +1,90 @@
+\chapter{Discussion and Conclusion}
+\label{ch:discussion}
+\label{ch:conclusion}
+
+\section{Discussion}
+
+The relative position property of RoPE explains its
+robustness to uniform position shifts. In contrast,
+the mixed terms in Eq.~\eqref{eq:cross} allow sinusoidal
+attention scores to depend on absolute positions.
+The validation interventions confirm that this
+difference persists after training.
+
+Adding a prefix introduces new key--query interactions, changes
+softmax normalization and exposes the model to relative distances
+beyond 255. The intervention isolates a uniform shift, but cannot
+separate these other effects. Static NTK's improvement is consistent
+with difficulty at unseen distances. Rescaling also changes phases
+within the trained range, so this evidence does not identify a cause.
+
+The small average gains from 128 to 256 tokens limit what these
+models and targets reveal about the use of earlier text. A longer
+prefix can still help individual predictions
+(Section~\ref{sec:cases}).
+
+These results agree with earlier work. Press et al.~\cite{press} found
+that sinusoidal models degrade sharply beyond their training length and
+that rotary models degrade less but still lose accuracy, matching our
+ranking. Chen et al.~\cite{pi} fine-tuned models after Position
+Interpolation; our inference-only result illustrates why this matters, since
+halving every angle also disturbs the short-range positions the model was
+trained on and raised 256-token perplexity from 93.24 to 117.62. NTK-aware
+scaling~\cite{yarn} was designed to extend the context without fine-tuning
+by keeping the fastest rotations unchanged, and Liu et al.~\cite{liu}
+relate extrapolation to the rotary base. Our static NTK result is
+consistent with both: changing the base alone removed most of RoPE's
+512-token penalty at no measurable cost at 256 tokens.
+
+Learned and rotary encodings cannot be compared on equal terms at 512
+tokens, because the native learned table stops at position 255. Our
+learned results at 512 therefore describe one interpolation policy, not
+learned positions in general.
+
+\section{Limitations}
+
+We evaluated next-token prediction on one English corpus with one
+architecture and a twofold context extension. The task does not
+explicitly require long-range retrieval.
+
+Article-level intervals treat the trained models as fixed, so they
+describe uncertainty from the choice of test articles, not from
+retraining. Three seeds give limited evidence on training variability.
+The training shuffle for each pass is seeded with the training seed plus
+the pass number, so seed 17's thirteenth pass repeats seed 29's first
+pass (2.90\% of a run). Models from an earlier configuration
+(Appendix~\ref{sec:sensitivity}) had already been scored on the test
+split before the final configuration was chosen, although the choice
+itself used validation data alone. Finally, $D$ depends on which targets
+are sampled. On validation it is $-0.300$ nats on the original panel and
+$-0.372$ nats on the off-grid panel (Section~\ref{sec:matched}).
+
+The methods differ in parameter count, initialization and how they
+encode position. Across seeds, the root mean square (RMS) of the change
+in the learned positional table from its initialization was about 0.058
+per entry, against an initial RMS of about 1. This measures parameter movement,
+not how much the decoder relies on the table.
+
+The sensitivity comparisons in Appendix~\ref{sec:sensitivity}
+show that better in-range loss can accompany greater extrapolation
+loss. Several settings changed across configurations, so training
+duration alone cannot explain the differences. The shared settings
+may be suboptimal for individual methods.
+
+\section{Conclusion and Future Work}
+
+
+
+Increasing the context length from 256 to 512 tokens
+raises matched test perplexity by 89.38\% for sinusoidal
+embeddings, 5.00\% for interpolated learned embeddings,
+and 30.23\% for RoPE. RoPE achieves the lowest perplexity
+among the supported primary methods at both lengths and
+exhibits greater robustness to position shifts.
+Static NTK scaling reduces 512-token perplexity from 121.43 to 99.41.
+
+Shift invariance alone did not ensure a benefit from earlier text.
+These findings concern small models (about 17M parameters) trained on
+2.7M tokens whose validation loss was still falling slightly, and larger
+or longer-trained models may behave differently. Controlled retrieval
+tasks could test when distant evidence helps.

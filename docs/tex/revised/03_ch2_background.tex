@@ -1,0 +1,132 @@
+\chapter{Background and Related Work}\label{ch:background}
+
+
+
+\setlength{\abovedisplayskip}{6pt}
+\setlength{\belowdisplayskip}{6pt}
+\setlength{\textfloatsep}{10pt}
+\section{Causal Language Modeling}\label{sec:lm}
+
+A causal language model reads text from left to right and assigns a
+probability to the next token. By the chain rule, the probability of a whole
+sequence $x_0,\dots,x_{n-1}$ is:
+\begin{equation}
+  p(x_0,\dots,x_{n-1}) = p(x_0)\prod_{t=1}^{n-1} p(x_t \mid x_0,\dots,x_{t-1}).
+  \label{eq:chain}
+\end{equation}
+With $1\le C\le t$ available tokens, the negative log-likelihood (NLL) of target $x_t$ is:
+
+\begin{equation}
+  \ell_\theta(t, C) = -\log p_\theta(x_t \mid x_{t-C},\dots,x_{t-1}),
+  \label{eq:nll}
+\end{equation}
+where the natural logarithm gives loss in nats. For $N$ targets with predicted probabilities $p_i$, the perplexity is:
+
+\begin{equation}
+  \mathrm{PPL} = \exp\!\Big(\frac1N\sum_{i=1}^N \ell_i\Big)
+               = \Big(\prod_{i=1}^N p_i\Big)^{-1/N}.
+  \label{eq:ppl}
+\end{equation}
+
+\section{The Transformer Decoder}
+
+Each head projects an input matrix $U$ into queries, keys and values. We store token representations as rows and denote their transposes by column vectors, so row $i$ of $Q$ is $q_i^\top$. The similarity between a query and each key determines the contribution of the corresponding value to the output.
+
+\begin{gather}
+  Q = UW_Q,\qquad K = UW_K,\qquad V = UW_V, \label{eq:qkv}\\
+  s_{ij} = \frac{q_i^\top k_j}{\sqrt{d_h}} + M_{ij},\qquad
+  M_{ij} = \begin{cases}0 & j \le i,\\ -\infty & j > i,\end{cases} \label{eq:mask}\\
+  a_{ij} = \frac{\exp s_{ij}}{\sum_{r\le i}\exp s_{ir}},\qquad
+  o_i = \sum_{j\le i} a_{ij}\, v_j . \label{eq:attn}
+\end{gather}
+The causal mask excludes future tokens from attention. Assuming independent coordinates with zero mean and unit variance, the dot product has variance $d_h$; dividing by $\sqrt{d_h}$ therefore stabilizes the scale of the logits before the softmax~\cite{vaswani}. The decoder concatenates and projects the six head outputs. Each layer uses pre-normalization and residual connections around attention and the feed-forward network (FFN)~\cite{norm}.
+
+\begin{align}
+  Y &= H^{(l)} + \mathrm{Attn}\big(\mathrm{LN}_1(H^{(l)})\big), \notag\\
+  H^{(l+1)} &= Y + \mathrm{FFN}\big(\mathrm{LN}_2(Y)\big). \label{eq:block}
+\end{align}
+ Figure~\ref{fig:architecture} identifies the input addition used by absolute methods and the query and key rotations used by RoPE. A final normalization and an independent linear projection produce vocabulary logits.
+
+\begin{figure}[!t]
+\centering
+\resizebox{.64\linewidth}{!}{\begin{tikzpicture}[
+    font=\small,
+    box/.style={draw=blue!50!black, fill=blue!4, rounded corners=2pt,
+                minimum width=4.9cm, minimum height=0.62cm, align=center},
+    arr/.style={-{Stealth[length=2mm]}, thick, blue!50!black},
+    note/.style={anchor=west, align=left, text width=4.3cm, font=\footnotesize},
+    hit/.style={-{Stealth[length=2mm]}, thick, teal!70!black},
+  ]
+  % main path (top to bottom)
+  \node[box] (emb)  at (0, 0)    {Token embedding $E[x_i]$};
+  \node[circle, draw=blue!50!black, thick, inner sep=1pt] (plus0) at (0,-1.0) {$+$};
+  \node[box] (h0)   at (0,-2.0)  {Residual stream $H^{(l)}$};
+  \node[box] (ln1)  at (0,-3.0)  {LayerNorm, then $Q, K, V$};
+  \node[box] (att)  at (0,-4.0)  {Six causal attention heads};
+  \node[box] (add1) at (0,-5.0)  {$+$ \;(residual 1)};
+  \node[box] (ffn)  at (0,-6.0)  {LayerNorm, then GELU FFN};
+  \node[box] (add2) at (0,-7.0)  {$+$ \;(residual 2) $\to H^{(l+1)}$};
+  \node[box] (out)  at (0,-8.4)  {Final norm and output head};
+  \foreach \a/\b in {emb/plus0,plus0/h0,h0/ln1,ln1/att,att/add1,add1/ffn,ffn/add2,add2/out}
+     \draw[arr] (\a) -- (\b);
+
+  % residual skips: 1st from H^(l); 2nd from AFTER the first addition (pre-LN)
+  \draw[arr] (0,-2.5) -| (-3.0,-4.4) |- (add1.west);
+  \draw[arr] (0,-5.5) -| (-3.0,-6.6) |- (add2.west);
+  \fill[blue!50!black] (0,-2.5) circle (1.4pt) (0,-5.5) circle (1.4pt);
+
+  % repeated block
+  \draw[gray, dashed, rounded corners] (-3.3,-2.4) rectangle (2.75,-7.5);
+  \node[font=\footnotesize, gray!70!black, anchor=north east] at (2.75,-7.5) {$\times 6$ layers};
+
+  % where positional information enters (each model uses ONE of these)
+  \node[note] (n1) at (3.3,-1.0)
+     {\circled{1} \textbf{Sinusoidal / Learned:} add a position vector $P_p$
+      at the input.};
+  \node[note] (n2) at (3.3,-3.9)
+     {\circled{2} \textbf{RoPE:} rotate $q$ and $k$ by their positions in
+      each layer. Relative angles encode distance.};
+  \draw[hit] (n1.west) -- (plus0.east);
+  \draw[hit] (n2.west) -- (att.east);
+\end{tikzpicture}}
+\caption[Positional information in the decoder]{Decoder used in all experiments. The callouts show the alternative
+mechanisms.
+The dashed block is repeated six times with separate weights.}
+\label{fig:architecture}
+\end{figure}
+
+\section{Permutation and Causal Order}\label{sec:order}
+
+Without a causal mask or positional inputs, self-attention ignores token
+order. Permuting the input rows $H$ with a permutation matrix $P$ permutes
+$Q$, $K$ and $V$ in the same way, and the row-wise softmax commutes with
+permutations, so
+\begin{equation}
+  \operatorname{Attn}(PH) = P\,\operatorname{Attn}(H).
+  \label{eq:perm}
+\end{equation}
+Such a model would give the same final prediction for \emph{the dog chased
+the cat and} and \emph{the cat chased the dog and}. The causal mask breaks
+this symmetry because each token sees a different prefix, so a decoder can
+infer some order even without positional embeddings~\cite{kaz}. Positional
+encodings make the order explicit.
+
+\section{Related Work}
+
+Vaswani et al.~\cite{vaswani} introduced the fixed sinusoidal vectors and compared them with
+learned ones. Shaw et al.~\cite{shaw} then moved from absolute to relative positions by
+learning a vector for each clipped distance between two tokens. RoPE~\cite{su} also makes the
+positional part of the score depend on distance, but achieves this through rotations and needs
+no learned table.
+
+Other methods drop position vectors altogether. ALiBi~\cite{press}
+subtracts a penalty proportional to the query--key distance from each
+attention score; Press et al.\ designed it so that models trained on short
+inputs keep working on longer ones. Kazemnejad et al.~\cite{kaz} found that
+causal decoders with no positional encoding (NoPE) still learn word order
+through the causal mask and can generalize to longer inputs on several
+reasoning tasks. We trained both methods in an exploratory phase; these
+single-seed results are reported in Appendix~\ref{app:controls} and are
+not part of the final comparison.
+
+Position Interpolation~\cite{pi} compresses position indices, while NTK-aware scaling~\cite{yarn} modifies the rotary base. Liu et al.~\cite{liu} analyze the dependence of extrapolation on this base. We evaluate both transformations with fixed weights to distinguish their immediate effects from those of additional training.

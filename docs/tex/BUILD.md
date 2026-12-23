@@ -1,14 +1,19 @@
-# Academic report
+# Building the report and slides
 
-Compile from this folder. In Overleaf, set the main document to `report.tex` and choose pdfLaTeX with BibTeX. A recent TeX Live installation with the recommended, extra, pictures, science and Latin Modern packages is sufficient.
+This directory is the single LaTeX source for the final deliverables. Use pdfLaTeX and BibTeX from a recent TeX Live installation. The Vietnamese member names need the `vntex` package for the T5 font encoding (`tlmgr install vntex` on TinyTeX; Overleaf and full TeX Live include it). In Overleaf select `main_revised.tex` (`report.tex` loads the same document). Locally, run from this directory:
 
 ```sh
-pdflatex -halt-on-error report.tex
-bibtex report
-pdflatex -halt-on-error report.tex
-pdflatex -halt-on-error report.tex
+mkdir -p build
+pdflatex -output-directory=build main_revised.tex
+(cd build && BIBINPUTS=.. bibtex main_revised)
+pdflatex -output-directory=build main_revised.tex
+pdflatex -output-directory=build main_revised.tex
+pdflatex -output-directory=build slides.tex
+pdflatex -output-directory=build slides.tex
+cp build/main_revised.pdf ../report.pdf
+cp build/slides.pdf ../slides.pdf
 ```
 
-- Edit the institutional details, course code, instructor, class, date and student table in `front/cover.tex`. The three name rows are examples of the layout. Add or remove rows to fit the group. An optional `figures/university-logo.pdf` replaces the original rotation illustration.
-- The chapters, bibliography, plots, numerical tables and inline TikZ diagrams are included. The project figures are vector PDFs. No network, external graphics conversion, Python or model weights are required for compilation.
-- Build the presentation separately by running pdfLaTeX twice on `slides.tex`. Keep its three PNGs in `figures/`.
+Chapters live in `revised/`, appendices in `chapters/appendix.tex` and `revised/10_supplement.tex`. Running `python publish.py` from `code/` regenerates `figures/matched.pdf`, `figures/training.pdf` and every table except `tables/cases.tex`.
+
+Earlier report and slide sources are archived outside the repository.

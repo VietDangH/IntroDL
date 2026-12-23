@@ -1,4 +1,5 @@
 import argparse
+from . import config as recipe
 import json
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from .model import LEGACY_DENSE, METHODS, PERFORMER_DENSE, POSITION_METHODS
 from .train import TrainConfig, train
 
 
-PRESETS = {"small": (2, 128, 4), "standard": (6, 384, 6), "large": (8, 512, 8)}
+PRESETS = {"small": (2, 128, 4), "standard": (recipe.LAYERS, recipe.WIDTH, recipe.HEADS), "large": (8, 512, 8)}
 CORPUS = Path("artifacts/wikitext2.pt")
 
 
@@ -34,7 +35,7 @@ def parse_args():
     data.add_argument("--out", type=Path, default=CORPUS)
     data.add_argument("--raw-dir", type=Path, default=Path("artifacts/raw"))
     data.add_argument("--local", action="store_true", help="read the three existing Parquet files")
-    data.add_argument("--vocab-size", type=positive, default=8192)
+    data.add_argument("--vocab-size", type=positive, default=recipe.VOCAB)
 
     fit = commands.add_parser("train", help="train one or all positional methods")
     fit.add_argument("--corpus", type=Path, default=CORPUS)
@@ -43,10 +44,10 @@ def parse_args():
     fit.add_argument("--preset", choices=PRESETS, default="standard")
     fit.add_argument("--backbone", choices=(PERFORMER_DENSE, LEGACY_DENSE), default=PERFORMER_DENSE,
                      help="use legacy_dense only to reproduce or resume a pre-revision checkpoint")
-    fit.add_argument("--seed", type=int, nargs="+", default=[17])
-    fit.add_argument("--train-context", type=positive, default=256)
+    fit.add_argument("--seed", type=int, nargs="+", default=list(recipe.SEEDS))
+    fit.add_argument("--train-context", type=positive, default=recipe.CONTEXT)
     fit.add_argument("--order-context", type=positive, help="shuffle shared spans before tiling them")
-    fit.add_argument("--rope-base", type=float, default=10_000)
+    fit.add_argument("--rope-base", type=float, default=recipe.BASE)
     fit.add_argument("--rotary-fraction", type=float, choices=(0.25, 0.5, 0.75, 1.0), default=1.0)
     fit.add_argument("--rotary-grid", choices=("redistributed", "fixed"), default="redistributed")
     fit.add_argument("--position-gap", type=positive, help="train RoPE with an occasional ID gap up to this size")
@@ -92,14 +93,14 @@ def parse_args():
 
     synthetic = commands.add_parser("recall", help="train and evaluate an independent associative-recall probe")
     synthetic.add_argument("--method", choices=("all", *POSITION_METHODS), default="all")
-    synthetic.add_argument("--seed", type=int, nargs="+", default=[17])
+    synthetic.add_argument("--seed", type=int, nargs="+", default=list(recipe.SEEDS))
     synthetic.add_argument("--steps", type=positive, default=512)
     synthetic.add_argument("--batch-size", type=positive, default=32)
     synthetic.add_argument("--examples", type=positive, default=128)
     synthetic.add_argument("--gate", type=float, default=0.90)
     synthetic.add_argument("--ntk", action="store_true")
     synthetic.add_argument("--yarn", action="store_true")
-    synthetic.add_argument("--rope-base", type=float, default=10_000)
+    synthetic.add_argument("--rope-base", type=float, default=recipe.BASE)
     synthetic.add_argument("--rotary-fraction", type=float, choices=(0.25, 0.5, 0.75, 1.0), default=1)
     synthetic.add_argument("--rotary-grid", choices=("redistributed", "fixed"), default="redistributed")
     synthetic.add_argument("--evaluate-below-gate", action="store_true",
@@ -137,7 +138,7 @@ def run_training(args, device):
     if precision == "auto":
         precision = "fp32"
         if device.type == "cuda":
-            precision = "fp16"
+            precision = recipe.CFG.precision
     config = TrainConfig(
         updates=args.updates, targets_per_update=args.targets_per_update, microbatch=args.microbatch,
         peak_lr=args.peak_lr,

@@ -1,0 +1,16 @@
+\chapter{Introduction}\label{ch:intro}
+\section{Motivation}
+A causal Transformer~\cite{vaswani} predicts the next token from the preceding context. While self-attention connects each query to all available keys, a key’s content alone does not necessarily reveal its position. Positional encoding resolves this ambiguity by injecting position information, allowing attention to distinguish tokens by their order in the sequence.
+
+During training, restricting sequences to shorter lengths reduces the computational cost of dense attention. At inference time, extending the context can help by revealing earlier text. However, because each input starts at position zero, a longer context also shifts recent tokens to unfamiliar position indices. Consequently, accuracy can degrade even when the recent text already contains sufficient evidence for the prediction.
+
+\section{Research Objectives}\label{sec:questions}
+In this study, we evaluate sequence length extrapolation on the WikiText-2 dataset through three main objectives:
+\begin{enumerate}[leftmargin=*,itemsep=3pt]
+    \item Compare the perplexity of sinusoidal, learned absolute, and rotary position embeddings when the context length doubles from 256 to 512 tokens. The native learned table covers only positions 0--255, so at 512 tokens the native comparison is between RoPE and sinusoidal embeddings, and the learned model is evaluated through a fixed interpolated table.
+    \item Separate the effect of shifting recent tokens to unfamiliar positions from the effect of attending to earlier text, and analyze changes at the individual prediction level.
+    \item Assess whether inference-time interpolation or frequency scaling improves long-context predictions without degrading short-context accuracy.
+\end{enumerate}
+\section{Scope of the Study}
+We re-implement the rotary operator proposed by Su et al.~\cite{su} within a causal decoder using exact causal attention. Due to computational budget constraints, our experiments are conducted at a smaller scale than the original RoFormer study. We compare complete positional mechanisms within a compact, shared architecture. The primary comparison is evaluated across three paired training seeds.
+

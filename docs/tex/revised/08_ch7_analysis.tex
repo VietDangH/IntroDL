@@ -1,0 +1,320 @@
+\chapter{Ablation Studies and Failure Analysis}\label{ch:diag}
+
+Chapter~\ref{ch:results} showed that native models predict worse at 512
+tokens than at 256. This chapter asks three follow-up questions:
+\begin{enumerate}[itemsep=1pt]
+  \item Is the degradation caused by moving the recent text to new
+  positions, or by giving the model 256 additional earlier tokens
+  (Section~\ref{sec:offsets})?
+  \item Can an inference-only change to RoPE's positions reduce the
+  degradation without retraining (Section~\ref{sec:extension-results})?
+  \item Which individual predictions succeed or fail, and why
+  (Section~\ref{sec:cases})?
+\end{enumerate}
+Sections~\ref{sec:offsets} and~\ref{sec:cases} use the 1,712 matched
+validation targets, so that these diagnostic analyses do not reuse the
+test split. Section~\ref{sec:extension-results} reports the test scores
+of the two RoPE extensions, which were selected on validation data before
+the test was scored. All results average the three paired seeds.
+
+\section{Effects of Position Shifts and Additional Context}
+\label{sec:offsets}
+\label{sec:decomp}
+
+Going from 256 to 512 tokens changes two things at once. The most recent
+256 tokens, which we call the suffix $S$, move from positions 0--255 to
+positions 256--511, and 256 earlier tokens, the prefix $P$, are added in
+front of them. To separate these changes we predict each validation
+target $x_t$ under four conditions (Figure~\ref{fig:prefix}):
+\begin{itemize}
+    \item[\textbf{A}] Suffix $S$ alone at positions 0--255. This is the
+    ordinary 256-token input.
+    \item[\textbf{B}] The same suffix moved to positions 256--511, with
+    nothing before it. Positions 0--255 contain no tokens, so attention
+    sees exactly the same keys as in A, only with larger position indices.
+    \item[\textbf{C}] The authentic prefix $P$ (the 256 tokens that really
+    precede $S$) followed by $S$. This is the ordinary 512-token input.
+    \item[\textbf{D}] An unrelated prefix $P'$ followed by $S$. $P'$ is a
+    contiguous 256-token span drawn from a different validation article,
+    chosen once per target with a fixed random seed and reused for every
+    method and seed.
+\end{itemize}
+Let $\ell_X$ be the NLL of the target under condition $X$, averaged over
+targets and seeds. Then $\ell_A$ and $\ell_C$ are the matched validation
+losses at 256 and 512 tokens, and the total degradation splits into two
+parts:
+\begin{equation}
+    \ell_C-\ell_A
+    =
+    \underbrace{(\ell_B-\ell_A)}_{\text{position shift}}
+    +
+    \underbrace{(\ell_C-\ell_B)}_{\text{adding the authentic prefix}}.
+    \label{eq:decompose}
+\end{equation}
+Two further contrasts use the unrelated prefix. $\ell_D-\ell_B$ measures
+the effect of adding 256 tokens whose content does not belong to the
+target's article. It uses one sampled span per target, so it describes
+this kind of unrelated text, not every possible prefix. $\ell_C-\ell_D$ compares authentic and unrelated prefixes
+of the same length at the same positions, so it isolates the value of
+the authentic \emph{content}. Negative differences mean the first
+condition predicts better.
+
+Only $B-A$ isolates a pure position shift. Any prefix, authentic or not,
+also adds 256 keys that compete for attention, changes the softmax
+normalization, and creates query--key distances larger than 255, which
+never occurred in training. These three effects are not separated here.
+
+We apply the interventions to sinusoidal embeddings and native RoPE. The
+native learned table has no rows for positions 256--511 and cannot
+represent condition B.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small,x=1cm,y=.87cm]
+\node at (2.5,1) {Positions 0--255};
+\node at (7.5,1) {Positions 256--511};
+
+\foreach \n/\y in {A/0,B/-1,C/-2,D/-3}{
+    \node[anchor=east] at (-.3,\y) {\textbf{\n}};
+    \draw[gray!65,dashed]
+        (0,\y-.34) rectangle (10,\y+.34);
+}
+
+\foreach \x/\y in {0/0,5/-1,5/-2,5/-3}{
+    \draw[fill=teal!12,draw=teal]
+        (\x,\y-.34) rectangle (\x+5,\y+.34);
+    \node at (\x+2.5,\y) {Recent suffix $S$};
+    \draw[->,>=Stealth]
+        (\x+5.05,\y)--(\x+5.42,\y)
+        node[right] {$x_t$};
+}
+
+\draw[fill=navy!10,draw=navy]
+    (0,-2.34) rectangle (5,-1.66);
+\node at (2.5,-2) {Authentic prefix $P$};
+
+\draw[fill=rust!12,draw=rust]
+    (0,-3.34) rectangle (5,-2.66);
+\node at (2.5,-3) {Unrelated prefix $P'$};
+\end{tikzpicture}
+\caption[Position shift and prefix interventions]{Position shift and
+prefix interventions. Dashed empty areas contain no tokens, so they add
+no keys and no padding. All four conditions predict the same target
+$x_t$ from the same suffix $S$.}
+\label{fig:prefix}
+\end{figure}
+
+\measure{ablation}{Effects of position shifts and additional context}{
+Mean change in validation NLL (nats per target) for each contrast.
+Columns 17, 29 and 43 are the individual seeds, Mean is their average,
+SD is the standard deviation across seeds, and the interval is the 95\%
+article interval of the mean. RoPE's $B-A$ values are below $10^{-6}$ in
+magnitude and round to zero.}{ablation}
+
+\paragraph{Sinusoidal embeddings.}
+Moving the suffix to new positions alone ($B-A$) raises the loss by
+0.757 nats per target, the largest effect in Table~\ref{tab:ablation}.
+Adding the authentic prefix then lowers it by 0.156 nats ($C-B$), leaving
+a net degradation of $0.757-0.156=0.601$ nats, which equals the matched
+validation change. The shift therefore explains more than the whole
+observed degradation, and the earlier text partly compensates for it.
+The prefix content matters: authentic text beats unrelated text by 0.163
+nats ($C-D$). On average, the unrelated prefixes have no clear effect relative to no
+prefix ($D-B=+0.007$, interval $[-0.021,\,0.036]$ includes zero).
+
+\paragraph{RoPE.}
+Shifting the suffix changes RoPE's loss by less than $10^{-6}$ nats.
+This is the relative position property of Section~\ref{sec:relative}:
+moving every query and key by 256 positions leaves all attention scores
+unchanged, up to floating-point rounding. RoPE's entire degradation
+therefore comes from adding the prefix: the authentic prefix raises the
+loss by 0.301 nats ($C-B$), and the unrelated prefixes by 0.449 nats
+($D-B$). The model does use the content of the prefix, since authentic
+text is better than unrelated text by 0.147 nats ($C-D$). But on
+average, of the four conditions, it predicts best from the suffix alone.
+
+\paragraph{Interpretation.}
+The two methods fail for different reasons. Sinusoidal embeddings are
+hurt mainly by unfamiliar absolute positions. RoPE is unaffected by the
+shift but, on average, is hurt by the added prefix. The large $D-B$ effect
+for RoPE shows that the sampled unrelated prefixes also raised its loss,
+so the penalty is not specific to the authentic text. This is consistent with difficulty handling the longer
+attention span, for example the unseen distances above 255, but the
+design cannot say which of the three prefix effects listed above is
+responsible. Robustness to a position shift therefore did not guarantee
+a benefit from earlier text.
+
+\section{Effect of RoPE Extension Methods}\label{sec:extension-results}
+
+Both extensions keep every trained RoPE weight and change only how
+positions are turned into rotation angles (Section~\ref{sec:extensions}):
+\begin{itemize}[itemsep=1pt]
+  \item \textbf{Position Interpolation (PI)} divides every position by
+  two, $p\mapsto p/2$. Positions 0--511 become 0--255.5 in half steps, so
+  positions and query--key distances reach at most 255.5, just above the
+  largest value seen in training (255), and half-integer positions never
+  occurred in training. Every rotation angle
+  is halved, including the angle between neighbouring tokens. Chen et al.\ fine-tuned the model after this
+  change; we apply it without any training.
+  \item \textbf{Static NTK scaling} raises the rotary base from 10,000 to
+  $10000\cdot2^{64/62}$ (Eq.~\eqref{eq:ntk}). The fastest-rotating pair,
+  which distinguishes nearby tokens, keeps its frequency, and the slowest
+  pair is slowed by the full factor of two.
+\end{itemize}
+Each extension is applied at every length, including 128 and 256, so its
+short-context scores can differ from native RoPE.
+
+\paragraph{Selection on validation data.}
+Before scoring the test split we fixed a validation rule for adopting an
+extension as a secondary policy. On the off-grid validation panel
+(Section~\ref{sec:matched}), it had to lower mean 512-token NLL relative
+to native RoPE by at least 0.005 nats, in every seed, and the upper end of
+the 95\% interval for its cost at 256 tokens had to stay below a 0.01-nat
+margin. Static NTK passed: its 512-token gain was 0.203 nats with a gain
+in every seed, and the upper end of the 256-token interval was 0.007 nats.
+PI improved 512-token NLL by 0.064 nats but raised 256-token NLL by
+0.201 nats, so we kept it only as a diagnostic of this trade-off. Native
+RoPE remained the primary method.
+
+\paragraph{Test results.}
+Table~\ref{tab:extensions} repeats the RoPE rows of Table~\ref{tab:test}
+and adds a second way of reading them. The \emph{same-policy} change
+compares each policy at 512 with itself at 256, as in $g_m$. The
+\emph{switch} change starts from native RoPE at 256 and applies the
+extension only at 512,
+$100\big(\exp(\bar\ell_{\mathrm{ext},512}-\bar\ell_{\mathrm{RoPE},256})-1\big)$
+(Section~\ref{sec:stats}), which is how an extension would be used in
+practice.
+
+\begin{table}[htbp]
+\centering\small
+\caption[RoPE extensions on the test panel]{RoPE extensions on the test
+panel. Perplexity is the exponential of the NLL averaged over targets and
+three seeds (Eq.~\eqref{eq:ppl}). The last two columns give
+the percentage change to the 512-token perplexity from the same policy at
+256 tokens and from native RoPE at 256 tokens.}
+\label{tab:extensions}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}\toprule
+ & \multicolumn{2}{c}{Perplexity} & \multicolumn{2}{c}{Change to 512 tokens from}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Policy & 256 & 512 & same policy at 256 & native RoPE at 256\\\midrule
+Native RoPE & 93.24 & 121.43 & $+30.23\%$ & $+30.23\%$\\
+RoPE + PI & 117.62 & 118.32 & $+0.59\%$ & $+26.90\%$\\
+RoPE + NTK & 93.28 & 99.41 & $+6.58\%$ & $+6.61\%$\\
+\bottomrule\end{tabular*}
+\end{table}
+
+PI's same-policy change is only $+0.59\%$, but this mainly reflects its
+poor 256-token baseline: halving all angles raises 256-token perplexity
+from 93.24 to 117.62. Compared with native RoPE at 512, PI's loss
+difference is $-0.026$ nats (95\% interval $[-0.075,\,0.024]$). Two seeds
+improve and one worsens, so this small gain is uncertain. Used in
+practice, switching from native RoPE at 256 to PI at 512 still raises
+perplexity by 26.90\%.
+
+Static NTK lowers 512-token perplexity from 121.43 to 99.41. The paired
+NLL difference from native RoPE is $-0.200$ nats (95\% interval
+$[-0.222,\,-0.178]$), with a gain in all three seeds. At 256 tokens the
+difference is only $+0.0004$ nats ($[-0.0073,\,0.0081]$), so it costs
+nothing measurable at the training length. Even so, 512 tokens remain
+6.61\% worse than native RoPE at 256.
+
+Static NTK keeps the fast pairs that encode short distances almost
+unchanged and slows the slow pairs, so the largest angles reached at 512
+stay closer to those seen in training. Its benefit is therefore
+consistent with the unseen-distance explanation of
+Section~\ref{sec:offsets}. However, rescaling also changes angles within
+the training range, so this result does not identify the cause.
+
+\section{Success and Failure Analysis}\label{sec:cases}
+
+Sections~\ref{sec:offsets} and~\ref{sec:extension-results} report averages
+over many targets. Averages can hide very different individual outcomes, so
+here we follow single predictions. For each of the 1,712 validation targets
+we ask one question: does the model predict this token better or worse when
+it sees 512 tokens instead of 256? We answer it with
+\[
+  \Delta\ell=\ell_{512}-\ell_{256},
+\]
+the change in the token's loss (NLL in nats), averaged over the three
+seeds. A negative $\Delta\ell$ means the longer context helped (a
+\emph{success}); a positive $\Delta\ell$ means it hurt (a \emph{failure}).
+As a guide, $\Delta\ell=+1$ means the correct token became about 2.7 times
+less likely, and $\Delta\ell=+10$ about 22,000 times less likely.
+
+For each method, Table~\ref{tab:cases} lists three targets: the largest
+success (\emph{gain}), a typical target from the middle of the ranking
+(\emph{median}) and the largest failure (\emph{harm}). The learned model
+uses its interpolated table at both lengths.
+
+\measure{cases}{Largest success, typical target and largest failure for each method}{
+Validation targets ranked by $\Delta\ell$. Index $a/t$ gives the article
+number $a$ and the token position $t$ within that article (both counted
+from zero). A visible space symbol (\textvisiblespace) marks a token that
+begins with a space, and \texttt{=} is WikiText's heading marker. $p_{256}$
+and $p_{512}$ are the probabilities the model gives the correct token with
+256 and 512 tokens of context (geometric mean over seeds). $\Delta\ell$ is
+the change in loss in nats; negative means the longer context helped.}{cases}
+
+\paragraph{Sinusoidal failure: an easy prediction ruined by new positions.}
+The largest sinusoidal failure is WikiText's heading marker \texttt{=}.
+With 256 tokens the model is almost certain of it (probability 0.9998).
+With 512 tokens it gives the same token a probability of only
+$2.38\times10^{-7}$, a loss increase of 15.25 nats. Condition~B of
+Section~\ref{sec:offsets} shows where this comes from: moving the same 256
+tokens to positions 256--511, without adding any text, already accounts for
+13.40 of the 15.25 nats. The recent text is the same in both conditions, so the loss increase is
+due to the unfamiliar positions. This is the same mechanism
+that dominates the sinusoidal averages. A longer context does not ruin every
+sinusoidal prediction, however: its largest success, the word \emph{this},
+becomes about 100 times more likely.
+
+\paragraph{RoPE failure: adding the earlier text hurts.}
+RoPE is not affected by the shift itself (condition~B), so every change in
+its predictions comes from the 256 added tokens. Its largest failure is a
+closing quotation mark after the episode title \emph{Exit Through the
+Kwik-E-Mart}. The probability falls from 0.115 to $5.62\times10^{-5}$,
+about 2,000 times lower, and every seed loses more than six nats. With the
+recent text alone the model gave it probability 0.115; adding the earlier
+text made it much less likely. This analysis cannot tell which of the added
+tokens caused the change.
+
+\paragraph{RoPE success: the earlier text helps.}
+RoPE's largest success is the word \emph{point} in \emph{point guard},
+after a mention of \emph{Ohio Mr.\ Basketball}. The earlier text makes the
+correct token about 17 times more likely, from $1.12\times10^{-5}$ to
+$1.95\times10^{-4}$, but the probability stays below 0.02\%. Extra context
+can therefore help an individual prediction, although in this largest
+gain the correct token remains very unlikely.
+
+\paragraph{Learned grid.}
+The learned model's largest failure is also a heading marker, but its size
+differs widely between seeds, from 1.59 to 9.13 nats. Its largest success
+raises the probability of \emph{time}, after \emph{At the time of
+construction a}, from 0.29\% to 3.07\%.
+
+\paragraph{Typical targets.}
+The median target, the middle of each ranking, gets worse for all three
+methods ($+0.417$, $+0.041$ and $+0.170$ nats for sinusoidal, learned grid
+and RoPE), so at least half of the targets lose accuracy at 512 tokens.
+For sinusoidal embeddings and RoPE the median is smaller than the mean
+change on the same panel (0.601 and 0.301 nats), so the typical target
+changes less than the average suggests.
+
+\paragraph{What the cases show.}
+The individual predictions repeat the two mechanisms found in
+Section~\ref{sec:offsets}. Sinusoidal embeddings can fail even on easy tokens
+when the positions are new. RoPE is unaffected by new positions, but the
+added text changes its predictions, for some targets for the better and
+for at least half of them for the worse. The named examples are extreme
+cases chosen by rank: they show what can happen, not how often it
+happens.
+
+\takeaway{The shift and prefix interventions show that sinusoidal
+embeddings fail mainly because of unfamiliar positions, while RoPE is
+immune to a pure shift yet, on average, is hurt by an added 256-token
+prefix, whether authentic or unrelated. Static NTK
+scaling removes about three-quarters of RoPE's 512-token penalty without
+retraining or a measurable 256-token cost, but the extra context still
+does not help on average. The largest individual failures follow the same
+pattern: new positions for sinusoidal embeddings, added text for RoPE.}

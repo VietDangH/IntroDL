@@ -1,4 +1,5 @@
 import math
+from . import config as recipe
 from dataclasses import dataclass
 
 import torch
@@ -15,13 +16,13 @@ LEGACY_DENSE = "legacy_dense"
 @dataclass(frozen=True)
 class ModelConfig:
     method: str
-    vocab_size: int = 8192
-    train_context: int = 256
-    layers: int = 6
-    width: int = 384
-    heads: int = 6
-    dropout: float = 0.0
-    base: float = 10_000.0
+    vocab_size: int = recipe.VOCAB
+    train_context: int = recipe.CONTEXT
+    layers: int = recipe.LAYERS
+    width: int = recipe.WIDTH
+    heads: int = recipe.HEADS
+    dropout: float = recipe.DROPOUT
+    base: float = recipe.BASE
     rotary_fraction: float = 1.0
     rotary_grid: str = "redistributed"
     backbone: str = PERFORMER_DENSE

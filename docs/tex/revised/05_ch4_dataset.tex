@@ -1,0 +1,139 @@
+\chapter{Dataset and Preprocessing}\label{ch:data}
+
+\section{WikiText-2 Corpus}
+
+We use WikiText-2~\cite{wiki,corpus}, a language modeling
+dataset of Wikipedia articles divided into training,
+validation, and test splits.
+
+We use the raw dataset and preserve article boundaries
+to prevent sequences from spanning multiple articles.
+An exact-match check confirms that no identical articles
+appear across the three splits.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Dataset statistics after tokenization.}
+\label{tab:corpus}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Split & Articles & Tokens & Prediction Targets \\
+\midrule
+Training   & 600 & 2,715,760 & 2,715,160 \\
+Validation &  60 &   286,282 &   286,222 \\
+Test       &  60 &   327,854 &   327,794 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Tokenization and Sequence Construction}
+
+We use byte-level Byte Pair Encoding (BPE) with a
+vocabulary of 8,192 tokens. The tokenizer is trained
+only on the training split and applied to all three
+splits. All models share the same tokenizer and
+vocabulary for fair comparison, with perplexity
+measured per BPE token.
+
+Each tokenized article is divided into non-overlapping
+input blocks of at most 256 tokens. The model predicts
+the next token at every valid input position.
+
+Given an article of $n$ tokens $(x_0,x_1,\ldots,x_{n-1})$,
+each input--target pair is constructed as follows:
+\begin{equation}
+\begin{aligned}
+    \text{Input}  &= (x_b,\ldots,x_{e-1}),\\
+    \text{Target} &= (x_{b+1},\ldots,x_e),
+\end{aligned}
+\label{eq:blockdata}
+\end{equation}
+where $b \in \{0,256,512,\ldots\}$, $b<n-1$, and
+$e=\min(b+256,n-1)$.
+
+Targets are shifted by one token relative to their inputs,
+and position indices restart from zero in each block.
+
+Short blocks are right-padded to the longest input in the batch,
+with padded positions excluded from the training loss.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small,x=1.08cm,y=.72cm]
+
+% Original token sequence
+\foreach \i in {0,...,6}{
+    \node[
+        draw=navy,
+        fill=navy!5,
+        minimum width=9mm,
+        minimum height=6mm
+    ] at (\i,0) {$x_{\i}$};
+}
+
+% Row labels
+\foreach \row/\lab in {1/Input,2/Label}{
+    \node[anchor=east] at (-.65,-\row) {\lab};
+    \node[anchor=east] at (6.6,-\row) {\lab};
+}
+
+% First block
+\foreach \i in {0,...,3}{
+    \pgfmathtruncatemacro{\j}{\i+1}
+
+    \node[
+        draw=navy,
+        minimum width=9mm,
+        minimum height=6mm
+    ] at (\i,-1) {$x_{\i}$};
+
+    \node[
+        draw=teal,
+        minimum width=9mm,
+        minimum height=6mm
+    ] at (\i,-2) {$x_{\j}$};
+}
+
+% Final block
+\foreach \i in {0,1}{
+    \pgfmathtruncatemacro{\j}{\i+4}
+    \pgfmathtruncatemacro{\k}{\i+5}
+
+    \node[
+        draw=navy,
+        minimum width=9mm,
+        minimum height=6mm
+    ] at (7.2+\i,-1) {$x_{\j}$};
+
+    \node[
+        draw=teal,
+        minimum width=9mm,
+        minimum height=6mm
+    ] at (7.2+\i,-2) {$x_{\k}$};
+}
+
+% Padding positions
+\foreach \i in {2,3}{
+    \node[
+        draw=gray,
+        fill=gray!10,
+        minimum width=9mm,
+        minimum height=6mm
+    ] at (7.2+\i,-1) {\scriptsize pad};
+
+    \node[
+        draw=gray,
+        fill=gray!10,
+        minimum width=9mm,
+        minimum height=6mm
+    ] at (7.2+\i,-2) {\scriptsize skip};
+}
+
+% Block descriptions
+\node at (1.5,-2.85) {Full block};
+\node at (8.7,-2.85) {Padded tail};
+
+\end{tikzpicture}
+\caption{Sequence construction with an illustrative block length of four.}
+\label{fig:blocks}
+\end{figure}

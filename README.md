@@ -1,41 +1,59 @@
 # Positional embeddings and sequence length extrapolation
 
-Introduction to Deep Learning · Topic 57 · Models and Research
+Introduction to Deep Learning (IT3320E) · Topic 57 · Models and Research · Class 176077 · Group 12
 
-How well does a Transformer trained on 256 tokens predict the next word when it receives twice as much history? We implemented [RoFormer’s rotary position embedding](https://arxiv.org/abs/2104.09864) in a six-layer causal Transformer with dense attention and compared it with sinusoidal and learned absolute positions on [WikiText-2](https://huggingface.co/datasets/Salesforce/wikitext).
+| Student ID | Name |
+|---|---|
+| 202416663 | Nguyễn Lê Anh |
+| 202416765 | Đặng Hoàng Việt |
+| 202416767 | Phạm Quang Vũ |
+| 202416768 | Bùi Nguyên Vũ |
+
+How well does a Transformer trained on 256 tokens predict the next token when it receives twice as much history? We implemented [RoFormer’s rotary position embedding](https://arxiv.org/abs/2104.09864) in a six-layer causal Transformer with exact softmax attention and compared it with sinusoidal and learned absolute positions on [WikiText-2](https://huggingface.co/datasets/Salesforce/wikitext).
+
+## Final configuration
+
+All nine primary models (three methods × seeds 17, 29 and 43) share one recipe, defined in [code/reproduction/config.py](code/reproduction/config.py):
+
+| Setting | Value |
+|---|---|
+| Model | 6 pre-LN layers, width 384, 6 heads of 64, GELU FFN 1,536, untied output, 8,192-token byte-level BPE |
+| Training length | 256 positions, 4,096 updates × 8,192 valid targets (33,554,432 targets) |
+| Optimizer | AdamW β = (0.9, 0.99), ε = 1e-8, weight decay 0.1 on projection matrices only |
+| Schedule | 128 linear warm-up updates to 3e-4, cosine decay to 3e-5 |
+| Regularization | Dropout 0.1 (input, attention output, FFN activation), gradient-norm cap 1 |
+| Precision | FP16 training with loss scaling, FP32 evaluation |
+
+The configuration was selected on validation data only. The report's Appendix B summarizes the sensitivity checks (learning rate, horizon, dropout, AdamW β₂ and positional amplitude).
 
 ## Results
 
-Each model predicted the same 1,626 held-out tokens from 60 articles. We averaged negative log likelihood across three paired seeds (17, 29 and 43) before computing perplexity. Lower values indicate better predictions.
+Each model predicted the same 1,626 held-out targets from 60 articles. We averaged negative log-likelihood over the three paired seeds before computing perplexity.
 
-| Method | 256 tokens | 512 tokens | Change |
+| Policy | 256 tokens | 512 tokens | Change |
 |---|---:|---:|---:|
-| Sinusoidal | 275.45 | 410.00 | +48.85% |
-| Learned absolute | 362.74 | Unsupported | — |
-| Learned absolute with interpolation | 346.83 | 375.40 | +8.24% |
-| RoPE | 211.81 | 217.19 | +2.54% |
-| RoPE with position interpolation | 235.43 | 236.31 | +0.37% |
-| RoPE with static NTK scaling | 212.09 | 215.33 | +1.53% |
+| Sinusoidal | 116.65 | 220.91 | +89.38% |
+| Learned absolute | 133.04 | Unsupported | — |
+| Learned absolute, fixed 512-row interpolation | 141.68 | 148.77 | +5.00% |
+| RoPE | 93.24 | 121.43 | +30.23% |
+| RoPE + Position Interpolation (inference only) | 117.62 | 118.32 | +0.59% |
+| RoPE + static NTK scaling | 93.28 | 99.41 | +6.58% |
 
-The learned table ends at index 255. Its interpolation policy remaps positions at both lengths. In validation, shifting the same recent text to new positions increased sinusoidal loss by 0.420 nats and left RoPE nearly unchanged. RoPE still predicted slightly worse on average when given older text.
+Each change compares one policy with itself. The primary contrast, RoPE's change minus the sinusoidal change, is −0.374 nats (paired article 95% CI −0.464 to −0.289). If native RoPE is used at 256 and the extension only at 512, the increase is 26.90% with PI and 6.61% with static NTK.
+
+On validation, shifting a fixed 256-token suffix to positions 256–511 raised sinusoidal loss by 0.757 nats and left RoPE unchanged. Adding the authentic prefix still raised RoPE loss by 0.301 nats, and an unrelated prefix by 0.449. Position robustness therefore did not ensure a benefit from earlier text.
 
 ## Project materials
 
-- [Report](docs/report.pdf) and [slides](docs/slides.pdf) explain the mathematics, experimental design, ablations and limitations.
-- [LaTeX sources](docs/tex/) include the figures, bibliography and [build instructions](docs/tex/BUILD.md).
-- [Per-seed metrics](docs/metrics.csv) include matched predictions and whole-article block scores.
-- [Model](code/reproduction/model.py), [training](code/study.py) and [evaluation](code/final_eval.py) contain the main implementation.
+- [Report](docs/report.pdf) and [slides](docs/slides.pdf), built from [docs/tex/](docs/tex/) (see [BUILD.md](docs/tex/BUILD.md)).
+- [Per-seed metrics](docs/metrics.csv) and the compact [measurement snapshot](docs/measurements.json) behind every generated table and figure.
+- [Model](code/reproduction/model.py), [training](code/reproduction/train.py), [study driver](code/study.py), [evaluation](code/final_eval.py), [offline verifier](code/verify_results.py) and [publication script](code/publish.py).
+- [Reproduction guide](code/REPRODUCE.md).
 
 ## Using Colab
 
 [Open the notebook in Google Colab](https://colab.research.google.com/github/VietDangH/IntroDL/blob/main/code/colab_final.ipynb)
 
-Run the first two code cells to explore the published results on CPU. For a new study, select a GPU runtime, run the setup cells and use the stage selector in order.
+Run the first two code cells on CPU to inspect the published results. For a new study, select a GPU runtime, run the data cell and choose the stages in order: **check**, **train**, **validation**, **freeze**, **test**, **verify** and **publish**. The **published** stage instead rescores the nine published checkpoints from Google Drive. Details and the current verification status are in [code/REPRODUCE.md](code/REPRODUCE.md).
 
-1. **Check** runs the software tests.
-2. **Train** fits nine models and saves checkpoints to `MyDrive/IntroDL/topic57-public/`.
-3. **Validation** measures performance and tests position and prefix changes.
-4. **Freeze** records the held-out protocol. **Test** scores the locked conditions.
-5. **Verify** checks the results and writes `final-topic57/metrics.csv` in the study directory.
-
-After a runtime reset, rerun setup and select the interrupted stage with the same code and environment. The original runs used a Tesla T4. The notebook downloads the raw data from Salesforce and trains the 8,192-entry tokenizer on the training split.
+NoPE, ALiBi, earlier recipes and screening runs are historical analyses. They are not part of the final comparison.

@@ -3,7 +3,7 @@ import sys, json, statistics as st, math, csv
 from pathlib import Path
 from final_eval import (read, sha256_file, unpack, fingerprint, register, expected, summarize, SEEDS,
                         LENGTHS, NAMES, DIGEST, panel_for, load_corpus, CORPUS)
-from reproduction.analysis import paired_interval
+from study import recipe, CFG
 
 def verify(root,split,corpus=None):
     folder=root/split
@@ -12,7 +12,7 @@ def verify(root,split,corpus=None):
     manifest=read(folder/'manifest.json')
     assert lock['split']==split and lock['seeds']==list(SEEDS)
     assert lock['corpus']==DIGEST and lock['manifest']==fingerprint(manifest)
-    assert lock['step']==2048 and lock['training']['peak_lr']==1e-4
+    assert lock['step']==CFG.updates and lock['training']==recipe()['training'] and lock['recipe']==recipe()
     assert completion['lock']==fingerprint(lock)
     assert completion['summary']==sha256_file(folder/'summary.json')
     assert completion['count']==len(expected(split))==len(list(folder.glob('*.json.gz')))
@@ -26,7 +26,7 @@ def verify(root,split,corpus=None):
     data={}
     for k in sorted(expected(split)):
         rec=unpack(folder/('%s-%s-%s-%s.json.gz'%k))
-        assert rec['reused']==(split=='validation' and k[0]==17 and k[1] not in ('pi','ntk') and (root/'verified17.json').exists())
+        assert not rec['reused']
         register(data,k,rec,completion['lock'],len(panel),sum(lock['article_lengths'])-60)
     saved=read(folder/'summary.json')
     rebuilt=summarize(data,panel,split)
@@ -69,17 +69,6 @@ def export(root):
         writer=csv.writer(f)
         writer.writerow(['split','protocol','method_or_policy','seed','context','nll','perplexity'])
         writer.writerows(rows)
-    if (root/'regenerated.json').exists():
-        rebuilt=read(root/'regenerated.json')
-        assert rebuilt['verified']
-        for mode,series in rebuilt['protocols'].items():
-            for c in (256,512):
-                group=[r for r in series if r['context']==c and r['policy']=='learned_frozen_tail']
-                mean=next(r for r in series if r['context']==c and r['policy']=='learned_frozen_tail_mean')
-                assert len(group)==5 and abs(st.mean(r['mean_nll'] for r in group)-mean['mean_nll'])<1e-10
-                assert 'percent_ppl_change' not in mean
-                assert abs(100*math.expm1(mean['delta_nll_vs_256'])-mean['percent_ppl_vs_256'])<1e-10
-
 if __name__=='__main__':
-    assert __debug__
+    if not __debug__: sys.exit('Enable assertions')
     export(Path(sys.argv[1] if len(sys.argv)>1 else 'final_results'))

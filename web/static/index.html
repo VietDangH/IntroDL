@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Length extrapolation lab</title>
+<meta name="claude:search" content="An interactive research demo about positional encodings in small Transformer language models trained on 256-token WikiText-2 windows. You pick a token or type text, compare sinusoidal, learned, RoPE, PI and NTK predictions with 128 to 512 tokens of context, and switch between four position-shift and prefix conditions. Charts, token views and a results dashboard on a white page with deep-ink and teal bands, like a paper's companion website.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23142d40'/%3E%3Cpath d='M5 21c4-10 7-10 11 0s7 10 11 0' fill='none' stroke='%233cbcae' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="#overview">Positional encodings <span>Topic 57</span></a>
+    <nav class="scroll nav" aria-label="Sections">
+      <a href="#overview">Overview</a>
+      <a href="#explorer">Explorer</a>
+      <a href="#lab">Intervention lab</a>
+      <a href="#mechanisms">Mechanisms</a>
+      <a href="#results">Study results</a>
+      <a href="#run">Run locally</a>
+    </nav>
+    <a id="mode" class="mode" href="#run" aria-live="polite"><i></i><span>Checking for the live server</span></a>
+  </div>
+</header>
+
+<main>
+<section id="overview" class="band hero">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <p class="kicker">IT3320E Introduction to Deep Learning · Class 176077 · Group 12</p>
+      <h1>Twice the context, worse predictions. RoPE degraded far less than sinusoidal.</h1>
+      <p class="lede">We trained six-layer Transformers on 256-token windows of WikiText-2 with sinusoidal, learned and rotary (RoPE) position embeddings, then asked each to predict the same 1,626 held-out tokens from 128 to 512 tokens of history. Here you can rerun that test on any token with the nine trained checkpoints, and pull apart the two things that change at 512 tokens: where the recent text sits, and what comes before it.</p>
+      <div class="figures" id="hero-figures"></div>
+      <div class="cta">
+        <a class="btn primary" href="#explorer">Open the explorer</a>
+        <a class="btn ghost" href="#lab">Open the intervention lab</a>
+      </div>
+    </div>
+    <figure class="hero-chart">
+      <div class="fig-head">
+        <div>
+          <h2 class="fig-title">Matched perplexity by context length</h2>
+          <p class="fig-sub">The same targets at every length. Lower is better.</p>
+        </div>
+        <span class="prov pre">Precomputed · study</span>
+      </div>
+      <div class="fig-tools">
+        <div class="seg" role="radiogroup" aria-label="Evaluation split" id="hero-split">
+          <button type="button" role="radio" id="hero-split-validation" data-v="validation" aria-checked="false">Validation · 1,712</button>
+          <button type="button" role="radio" id="hero-split-test" data-v="test" aria-checked="true">Held-out test · 1,626</button>
+        </div>
+        <div class="legend" id="hero-legend"></div>
+      </div>
+      <div class="chart" id="hero-chart"></div>
+      <figcaption>Perplexity is exp(mean NLL), with NLL averaged over three paired seeds; shading spans the per-seed range. Native learned embeddings stop at 256 because the table has no rows past position 255. Dashed lines reuse trained weights with an inference-time policy.</figcaption>
+      <details class="tableview"><summary>Table view</summary><div id="hero-table" class="scroll"></div></details>
+    </figure>
+  </div>
+</section>
+
+<section id="explorer" class="feature">
+  <div class="band strip">
+    <div class="wrap">
+      <p class="strip-kicker">Interactive tool</p>
+      <h2>Length extrapolation explorer</h2>
+      <p class="strip-lede">Choose one prediction. Each model scores the correct next token from the 128, 256, 384 or 512 tokens just before it; 256 is the training length.</p>
+    </div>
+  </div>
+  <div class="band">
+    <div class="wrap">
+      <div class="picker card" id="picker">
+        <div class="picker-top">
+          <div class="seg" role="tablist" aria-label="Sample source">
+            <button type="button" role="tab" id="src-wiki" aria-selected="true">WikiText-2 token</button>
+            <button type="button" role="tab" id="src-custom" aria-selected="false">Your own text</button>
+          </div>
+          <label class="field" for="seed">Checkpoints
+            <select id="seed">
+              <option value="all">All three seeds (report convention)</option>
+              <option value="17">Seed 17 only (3× faster)</option>
+              <option value="29">Seed 29 only</option>
+              <option value="43">Seed 43 only</option>
+            </select>
+          </label>
+        </div>
+        <div id="wiki-controls" class="controls">
+          <label class="field" for="split">Split
+            <select id="split">
+              <option value="validation">Validation</option>
+              <option value="test">Held-out test</option>
+            </select>
+          </label>
+          <label class="field grow" for="article">Article
+            <select id="article"><option>Validation article 13</option></select>
+          </label>
+          <label class="field narrow" for="target">Target token
+            <input id="target" type="number" inputmode="numeric" min="1" value="2304">
+          </label>
+          <div class="btns">
+            <button type="button" class="btn small" id="prev-target" title="Previous matched-panel target in this article">‹ Panel</button>
+            <button type="button" class="btn small" id="next-target" title="Next matched-panel target in this article">Panel ›</button>
+            <button type="button" class="btn small" id="random-target">Random panel target</button>
+          </div>
+        </div>
+        <div id="custom-controls" class="controls" hidden>
+          <label class="field grow" for="custom-text">Text to score
+            <textarea id="custom-text" rows="6" spellcheck="false"></textarea>
+          </label>
+          <div class="custom-row">
+            <button type="button" class="btn primary" id="custom-run">Score the last token</button>
+            <span class="hint" id="custom-count">The last token is the target; after scoring, click any token in the context to predict that one instead.</span>
+          </div>
+        </div>
+        <p class="offline-note" id="offline-note" hidden></p>
+        <div class="presets">
+          <span class="presets-label">Cases from the report</span>
+          <div class="chips" id="presets"></div>
+        </div>
+        <div class="status" id="run-status" aria-live="polite">
+          <span class="bar"><i id="run-bar"></i></span><span id="run-text">Waiting for data</span>
+        </div>
+      </div>
+
+      <div class="card ctx-card">
+        <div class="panel-head">
+          <div>
+            <h3>What the model reads</h3>
+            <p class="sub" id="ctx-sub">The highlighted tokens are the input; the boxed token is the target.</p>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Context length" id="ctx-len">
+            <button type="button" role="radio" id="ctx-128" data-v="128" aria-checked="false">128</button>
+            <button type="button" role="radio" id="ctx-256" data-v="256" aria-checked="false">256</button>
+            <button type="button" role="radio" id="ctx-384" data-v="384" aria-checked="false">384</button>
+            <button type="button" role="radio" id="ctx-512" data-v="512" aria-checked="true">512</button>
+          </div>
+        </div>
+        <div class="ruler" id="ctx-ruler"></div>
+        <div class="tokens" id="ctx-view" tabindex="0" aria-label="Context tokens"></div>
+      </div>
+
+      <div class="panel-head spaced">
+        <div>
+          <h3 id="cards-title">Predictions with 512 tokens of context</h3>
+          <p class="sub">Probability of the correct token, its loss (NLL, nats), rank, and change from the same policy at 256 tokens.</p>
+        </div>
+        <span class="prov live" id="cards-prov">Live inference</span>
+      </div>
+      <div class="cards" id="cards"></div>
+
+      <div class="viz-grid">
+        <div class="card">
+          <div class="panel-head">
+            <div>
+              <h3>This token’s loss at each length</h3>
+              <p class="sub">NLL of the correct token (nats), lower is better. With all three seeds the band spans the per-seed values.</p>
+            </div>
+            <span class="prov live" data-prov="scores">Live inference</span>
+          </div>
+          <div class="legend" id="tok-legend"></div>
+          <div class="chart" id="tok-chart"></div>
+          <details class="tableview"><summary>Table view</summary><div id="tok-table" class="scroll"></div></details>
+        </div>
+        <div class="card">
+          <div class="panel-head">
+            <div>
+              <h3>Loss change from 256 tokens</h3>
+              <p class="sub" id="matrix-sub">Each cell is NLL at that length minus NLL at 256 for the same policy. Blue helped, red hurt.</p>
+            </div>
+            <div class="seg" role="radiogroup" aria-label="Matrix values" id="matrix-mode">
+              <button type="button" role="radio" id="matrix-live" data-v="live" aria-checked="true">This token</button>
+              <button type="button" role="radio" id="matrix-study" data-v="study" aria-checked="false">Study average</button>
+            </div>
+          </div>
+          <div class="scroll"><div id="matrix"></div></div>
+          <div class="scale-row"><span class="prov" id="matrix-prov">Live inference</span><div class="scale" id="matrix-scale"></div></div>
+          <p class="note">Click a cell to show that length above. “Not defined” marks positions the learned table has no rows for.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="lab" class="feature">
+  <div class="band strip">
+    <div class="wrap">
+      <p class="strip-kicker">Interactive tool</p>
+      <h2>Position shift and context intervention lab</h2>
+      <p class="strip-lede">From 256 to 512 tokens, two things change at once: the recent 256 tokens move from positions 0–255 to 256–511, and 256 earlier tokens appear in front of them. Four inputs pull the changes apart. All four predict the same target from the same recent suffix.</p>
+    </div>
+  </div>
+  <div class="band">
+    <div class="wrap">
+      <div class="lab-sample" id="lab-sample"></div>
+      <div class="lab-grid">
+        <div class="card">
+          <div class="panel-head">
+            <h3>Choose a condition</h3>
+            <span class="prov illus">Diagram</span>
+          </div>
+          <div class="conds" role="radiogroup" aria-label="Condition" id="cond-buttons">
+            <button type="button" role="radio" id="cond-A" data-v="A" aria-checked="false"><b>A</b><span>Suffix at 0–255</span><small>the ordinary 256-token input</small></button>
+            <button type="button" role="radio" id="cond-B" data-v="B" aria-checked="true"><b>B</b><span>Suffix moved to 256–511</span><small>no tokens before it</small></button>
+            <button type="button" role="radio" id="cond-C" data-v="C" aria-checked="false"><b>C</b><span>Authentic prefix + suffix</span><small>the ordinary 512-token input</small></button>
+            <button type="button" role="radio" id="cond-D" data-v="D" aria-checked="false"><b>D</b><span>Unrelated prefix + suffix</span><small>256 tokens from another article</small></button>
+          </div>
+          <div id="cond-diagram" class="cond-diagram"></div>
+        </div>
+        <div class="card">
+          <div class="panel-head">
+            <div>
+              <h3 id="cond-input-title">Input under condition B</h3>
+              <p class="sub">Token text by position index. The suffix is identical in all four conditions.</p>
+            </div>
+            <span class="prov live" data-prov="tokens">Live · tokenizer</span>
+          </div>
+          <div id="cond-input" class="cond-input"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <h3>Target loss under each condition</h3>
+            <p class="sub">NLL of the correct token (nats) and the report’s four contrasts; negative means the first condition predicts better. Select a row to see that policy below. Grid, PI and NTK were not part of the report’s intervention study.</p>
+          </div>
+          <span class="prov live" data-prov="scores">Live inference</span>
+        </div>
+        <div class="scroll"><div id="lab-table"></div></div>
+      </div>
+
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <h3 id="lab-preds-title">Predictions under each condition</h3>
+            <p class="sub">Top candidates with the condition you chose highlighted.</p>
+          </div>
+          <div class="chips" id="lab-policy" role="radiogroup" aria-label="Policy"></div>
+        </div>
+        <div class="cond-cols" id="lab-preds"></div>
+      </div>
+
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <h3>This token against the study average</h3>
+            <p class="sub">Positive means the first condition predicts worse. The two panels have separate scales, because single tokens move far more than averages.</p>
+          </div>
+        </div>
+        <div class="contrast-grid" id="lab-contrasts"></div>
+        <div class="explain" id="lab-explain"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="mechanisms" class="band">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Why the methods behave differently</h2>
+      <p>These panels evaluate the encoding formulas directly. No model is involved, so they show what each method can represent, not what a trained network does with it.</p>
+    </div>
+    <div class="mech-grid">
+      <figure class="card" id="mech-rope">
+        <div class="panel-head"><h3>RoPE ignores a uniform shift</h3><span class="prov illus">Illustration · formula</span></div>
+        <div class="mech-body">
+          <div id="dial" class="dial"></div>
+          <div class="sliders">
+            <label class="range" for="dial-pair">Rotary pair <output id="dial-pair-out">16</output>
+              <input type="range" id="dial-pair" min="1" max="32" value="16"></label>
+            <label class="range" for="dial-dist">Query–key distance <output id="dial-dist-out">40</output>
+              <input type="range" id="dial-dist" min="0" max="511" value="40"></label>
+            <label class="range" for="dial-shift">Shift both by <output id="dial-shift-out">0</output>
+              <input type="range" id="dial-shift" min="0" max="256" value="0"></label>
+            <p class="readout" id="dial-read"></p>
+          </div>
+        </div>
+        <figcaption>Each pair of query and key coordinates rotates by its position times θ<sub>r</sub> = 10000<sup>−2(r−1)/64</sup>. Moving both tokens by the same amount turns both arrows together, so the angle between them, and the attention score, stay the same. This is why condition B leaves RoPE unchanged.</figcaption>
+      </figure>
+      <figure class="card" id="mech-freq">
+        <div class="panel-head"><h3>Which rotation angles are new at 512 tokens</h3><span class="prov illus">Illustration · formula</span></div>
+        <div class="seg" role="radiogroup" aria-label="RoPE policy" id="freq-policy">
+          <button type="button" role="radio" id="freq-rope" data-v="rope" aria-checked="true">Native RoPE</button>
+          <button type="button" role="radio" id="freq-pi" data-v="pi" aria-checked="false">RoPE + PI</button>
+          <button type="button" role="radio" id="freq-ntk" data-v="ntk" aria-checked="false">RoPE + NTK</button>
+        </div>
+        <div id="freq-chart" class="freq"></div>
+        <p class="readout" id="freq-read"></p>
+        <figcaption>Each row is one of the 32 rotary pairs, fastest at the top, drawn across one full turn. Grey is the range of relative angles that distances 0–255 produce in training. The marked tail is the range that distances up to 511 reach under the chosen policy and that training never produced.</figcaption>
+      </figure>
+      <figure class="card wide" id="mech-pos">
+        <div class="panel-head"><h3>How the absolute methods write position p</h3><span class="prov illus">Illustration · formula</span></div>
+        <label class="range wide-range" for="pos-p">Position p <output id="pos-p-out">300</output>
+          <input type="range" id="pos-p" min="0" max="511" value="300"></label>
+        <div class="pos-grid">
+          <div>
+            <h4>Sinusoidal: four of the 384 coordinates</h4>
+            <div id="pos-waves" class="waves"></div>
+            <div id="pos-strip" class="strip-vec" aria-label="All 384 coordinates of the sinusoidal vector"></div>
+            <p class="readout" id="pos-sin-read"></p>
+          </div>
+          <div>
+            <h4>Learned table: rows the model trained</h4>
+            <div id="pos-table" class="table-vis"></div>
+            <p class="readout" id="pos-learned-read"></p>
+          </div>
+        </div>
+        <figcaption>A sinusoidal vector exists for every position, but beyond 255 the model never saw its combination with token content in training. The learned table simply ends at row 255; the learned grid maps p to u<sub>p</sub> = 255p/511 and blends the two nearest rows, which also changes every position inside the training range.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="results" class="band">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Study results</h2>
+      <p>Aggregates over the full validation and test panels, read from <code>docs/measurements.json</code> and the report. Intervals are paired article-bootstrap 95% intervals (2,000 draws), conditional on the trained models.</p>
+    </div>
+    <div class="res-grid">
+      <figure class="card" id="res-ablation">
+        <div class="panel-head"><div><h3>Sinusoidal fails on new positions; RoPE fails on the added text</h3><p class="sub">Validation, 1,712 targets. Mean change in loss, nats per target.</p></div><span class="prov pre">Precomputed · study</span></div>
+        <div id="ablation-chart"></div>
+        <details class="tableview"><summary>Table view</summary><div id="ablation-table" class="scroll"></div></details>
+      </figure>
+      <figure class="card" id="res-ext">
+        <div class="panel-head"><div><h3>Static NTK removes most of RoPE's 512-token penalty</h3><p class="sub">Held-out test perplexity at 256 and 512 tokens. Both extensions keep every trained weight.</p></div><span class="prov pre">Precomputed · study</span></div>
+        <div id="ext-chart"></div>
+        <p class="note" id="ext-note"></p>
+      </figure>
+      <figure class="card" id="res-blocks">
+        <div class="panel-head"><div><h3>Whole articles hide most of the penalty</h3><p class="sub">All 327,794 test predictions in 256- and 512-token blocks.</p></div><span class="prov pre">Precomputed · study</span></div>
+        <div id="blocks-chart"></div>
+        <p class="note">Half of each 512-token block uses at most 256 tokens of history, and longer blocks reset the history less often, so block scores measure overall quality under a segmentation, not the effect of a fixed context length.</p>
+      </figure>
+      <figure class="card" id="res-primary">
+        <div class="panel-head"><div><h3>Primary contrast</h3><p class="sub">RoPE's 256→512 NLL change minus the sinusoidal change, held-out test.</p></div><span class="prov pre">Precomputed · study</span></div>
+        <div id="primary" class="primary"></div>
+      </figure>
+      <figure class="card wide" id="res-cases">
+        <div class="panel-head"><div><h3>Single predictions: largest gain, median and largest harm</h3><p class="sub">Validation targets ranked by Δℓ = ℓ<sub>512</sub> − ℓ<sub>256</sub>. Probabilities are geometric means over seeds, on a log scale.</p></div><span class="prov pre">Precomputed · study</span></div>
+        <div id="cases-chart"></div>
+      </figure>
+      <figure class="card wide" id="res-training">
+        <div class="panel-head">
+          <div><h3>Training and monitoring loss</h3><p class="sub">Lines average three seeds and bands span their range. Validation uses 1,785 fixed targets at length 256.</p></div>
+          <div class="seg" role="radiogroup" aria-label="Curve" id="train-mode">
+            <button type="button" role="radio" id="train-validation" data-v="validation" aria-checked="true">Validation NLL</button>
+            <button type="button" role="radio" id="train-train" data-v="train" aria-checked="false">Training NLL</button>
+          </div>
+        </div>
+        <div class="legend" id="train-legend"></div>
+        <div class="chart" id="train-chart"></div>
+        <details class="tableview"><summary>Table view</summary><div id="train-table" class="scroll"></div></details>
+      </figure>
+      <figure class="card" id="res-sens">
+        <div class="panel-head"><div><h3>The penalty depends on the recipe</h3><p class="sub">Matched validation NLL, AdamW β<sub>2</sub> = 0.99 (final) against 0.999.</p></div><span class="prov pre">Precomputed · report B</span></div>
+        <div id="sens-table" class="scroll"></div>
+        <p class="note">β<sub>2</sub> = 0.999 lowered monitoring loss in all nine runs but raised RoPE's 512-token NLL, so the study kept 0.99. Several settings changed between configurations, so no single one explains the differences.</p>
+      </figure>
+      <figure class="card" id="res-hist">
+        <div class="panel-head"><div><h3>Historical NoPE and ALiBi controls</h3><p class="sub" id="hist-sub"></p></div><span class="prov pre">Precomputed · report C</span></div>
+        <div id="hist-table" class="scroll"></div>
+        <p class="note">ALiBi kept only 4.7% of attention on the older half of a 512-token input, against 44–49% for the others. These single-seed runs used the earlier recipe and are not part of the final comparison.</p>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="run" class="band ink">
+  <div class="wrap run-grid">
+    <div>
+      <h2>Run it locally</h2>
+      <p>The live tools need the prepared corpus and the nine checkpoints. Everything else on this page works without them.</p>
+      <ol class="steps">
+        <li><span>Install the project requirements (PyTorch, tokenizers). The server itself uses only the Python standard library.</span>
+          <pre><code id="cmd-install">pip install -r code/requirements.txt</code></pre></li>
+        <li><span>Put the nine files <code>SEED-METHOD.pt</code> in <code>archived/drive-selected/</code> (or pass <code>--checkpoints DIR</code>), and the prepared corpus at <code>code/artifacts/wikitext2.pt</code>.</span></li>
+        <li><span>Start the server from the repository root and open the address it prints.</span>
+          <pre><code id="cmd-run">python web/server.py</code></pre></li>
+      </ol>
+      <p class="small">The server checks every checkpoint's SHA-256 against <code>docs/measurements.json</code> before loading it, binds to 127.0.0.1 and runs on CPU unless you add <code>--device cuda</code>. <code>python web/build_data.py</code> refreshes the study numbers and <code>python web/server.py --snapshot</code> refreshes the saved outputs used when the server is off.</p>
+    </div>
+    <div>
+      <h3>How to read the labels</h3>
+      <ul class="prov-legend">
+        <li><span class="prov live">Live inference</span>Computed now by a trained checkpoint on your machine, with the study's evaluation code.</li>
+        <li><span class="prov saved">Precomputed · saved outputs</span>Real outputs of the same checkpoints, saved by this app for the report's case targets and shown when no server is running.</li>
+        <li><span class="prov pre">Precomputed · study</span>Aggregates from the experiments in the report, over all 1,712 validation or 1,626 test targets.</li>
+        <li><span class="prov illus">Illustration</span>Formulas or diagrams. No model involved.</li>
+      </ul>
+      <h3>Final recipe</h3>
+      <div id="recipe" class="scroll"></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="band ink foot">
+  <div class="wrap foot-grid">
+    <p><b>Positional embeddings and sequence length extrapolation</b><br>IT3320E Introduction to Deep Learning · Topic 57 · Class 176077 · Group 12</p>
+    <p>Nguyễn Lê Anh · Đặng Hoàng Việt · Phạm Quang Vũ · Bùi Nguyên Vũ</p>
+    <p class="small">No model was retrained for this site. <a href="../../docs/report.pdf">Report</a> · <a href="../../docs/slides.pdf">Slides</a> · <a href="../../docs/metrics.csv">Per-seed metrics</a></p>
+  </div>
+</footer>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script src="data/study.js"></script>
+<script src="data/snapshot.js"></script>
+<script src="js/core.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/tools.js"></script>
+<script src="js/study.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

@@ -1,70 +1,9 @@
 \chapter{Results by Training Seed}\label{app:seed}
-\section{Validation panel}
+\section{Validation Panel}
 Tables~\ref{tab:vseeds} and~\ref{tab:tseeds} give all matched conditions for the three assigned models and their frozen extensions. Each row uses a single training seed. The last column is the paired change in NLL from 256 to 512, computed before rounding. For a fixed seed and method it equals the logarithm of the ratio of the two perplexities. A dash means the native learned table cannot supply the required positions.
 
 \measure{vseeds}{Matched validation results by seed}{Each length column is a perplexity over the same 1,712 target identities. PI and NTK use the corresponding native RoPE weights.}{validationseeds}
 
-\clearpage
-\section{Held-out test panel}
-\measure{tseeds}{Matched test results by seed}{The 1,626 targets cover 60 articles. A loss change displayed as 0.000 can represent a small nonzero value after rounding.}{testseeds}
 
-For example, at seed 17 the sinusoidal and rotary loss increases are approximately 0.313 and 0.024 nats respectively. Using the unrounded observations gives the first paired contrast in Table~\ref{tab:effects}. The larger penalty at seed 43 arises mainly from the sinusoidal model. The seed-43 rotary PPL remains close to the other two values.
-
-\section{Reading the numerical archive}
-The machine-readable file \path{final_results/metrics.csv} contains one row per split, scoring protocol, method or policy, seed and context. It records NLL and PPL at full precision. Each split's \path{summary.json} contains endpoint estimates and paired contrasts. For matched rows, the compressed records give one loss per manifest entry. Whole-article block records retain aggregate scores and counts. The article intervals in this report concern matched predictions.
-
-\chapter{Reproducibility Record}\label{app:repro}
-\section{Software and experiment provenance}
-Training used Python 3.13.18, PyTorch 2.14.1 with CUDA 13.0 and an NVIDIA Tesla T4. The package keeps the original training bundle distinct from the final scorer. This permits verification of previous runs even after changes to evaluation checks. The supplied tokenizer and corpus should be restored from the bundle for an exact replay. Byte-identical files are important because the recovery checks compare cryptographic digests.
-
-\begin{table}[htbp]\centering\small
-\caption[Source and evidence map]{Source and evidence map. Paths are relative to the extracted source package.}\label{tab:source}
-\begin{tabularx}{\linewidth}{@{}lX@{}}\toprule
-File or directory & Purpose\\\midrule
-\path{reproduction/model.py} & Position rules, projections and decoder blocks\\
-\path{reproduction/data.py} & Article extraction, BPE and valid target order\\
-\path{reproduction/train.py} & Schedule, accumulation and resume states\\
-\path{study.py} & Production parameters and training audit\\
-\path{rebuild17.py} & Regeneration of seed-17 validation summaries\\
-\path{final_eval.py} & Matched scoring, interventions and test lock\\
-\path{verify_results.py} & Offline reconstruction of tables and intervals\\
-\path{final_results/archive/} & Original attention and control measurements\\
-\path{final_results/examples.json} & Ranked validation cases and local context\\
-\path{publishing/academic.py} & Vector plots and numerical tables\\\bottomrule
-\end{tabularx}
-\end{table}
-
-The historical audit checked five checkpoint identities, strict loading, shared initialization, the prepared corpus and final sampler state. The archived validation reconstruction covered 48 matched records, 24 block records and 24 sliding records including unsupported conditions. It removed change fields inherited from the first frozen-tail draw. Pooling the losses first preserved the previously reported mean and prevented inconsistent alternate fields from being reused.
-
-\section{Independent verification}
-From the extracted source directory, install the supplied requirements. Verify the archived training bundle, then extract its prepared corpus using the two Python statements shown below. The file is restored under \path{artifacts/}.
-
-\begin{verbatim}
-from zipfile import ZipFile
-ZipFile('artifacts/IntroDL-phase1.zip').extract('artifacts/wikitext2.pt')
-\end{verbatim}
-
-Run the following shell commands in the same directory to check the code and regenerate the summaries, tables and plots.
-\begin{verbatim}
-python -m unittest discover -s tests -v
-python verify_results.py final_results
-python publishing/academic.py
-\end{verbatim}
-
-The offline verifier reconstructs target identities from the corpus, checks the expected condition matrix and record digests, and recomputes the contrasts and bootstrap intervals. It independently checks the primary difference from the seed-specific endpoint means. The unit tests include a small deterministic resume test, causal masking, the rotary reference, interpolation endpoints, paired sampling and rejection of incomplete seed sets.
-
-\section{Recovery and replay}
-The notebook \path{colab_final.ipynb} separates a replay using the original Google Drive archive from a fresh reproduction. Both paths require the same order of stages. The validation stage precedes protocol freezing, and held-out scoring requires the saved lock. The equal-budget checkpoints are stored separately on Drive. A run interrupted between checkpoints can resume from the last completed 256-step interval. Each evaluation record is written atomically and reused only after its identity and checksum pass validation.
-
-For independent checking, the following abbreviated SHA-256 values identify the artifacts used in this report. The complete values appear in the supplied lock and completion files.
-\begin{table}[htbp]\centering\small
-\caption[Artifact identifiers]{Artifact identifiers for the frozen evaluation.}\label{tab:digests}
-\begin{tabular}{@{}ll@{}}\toprule
-Artifact & First 16 hexadecimal characters\\\midrule
-Prepared corpus & \texttt{c6b95a8609d5d16e}\\
-Training source & \texttt{97c3675f0e9c9c49}\\
-Evaluation source package & \texttt{2b9f494339905966}\\
-Held-out protocol & \texttt{01e0445a4336a878}\\
-Held-out summary & \texttt{c345e1e5c6e4632f}\\\bottomrule
-\end{tabular}
-\end{table}
+\clearpage\section{Held-Out Test Panel}
+\measure{tseeds}{Matched test results by seed}{The 1,626 targets cover 60 articles.}{testseeds}

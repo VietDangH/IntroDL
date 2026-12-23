@@ -1,0 +1,97 @@
+\chapter{Supplementary Experimental Results}\label{app:details}
+\section{Initialization and Update Accounting}
+
+Token embeddings and the learned positional table are initialized
+from a standard normal distribution. Token embeddings enter the
+model without scaling. The table uses a separate generator seeded
+with the training seed plus 1,000,003. Linear weights and any
+biases use the PyTorch uniform initialization with bounds
+$\pm 1/\sqrt{d_{\rm in}}$, where $d_{\rm in}$ is the layer input
+width. The attention projections are bias-free. Layer normalization
+starts with unit gain and zero bias. The input and output matrices
+are independent.
+
+Algorithm~\ref{alg:train} counts exactly $B=8{,}192$ valid targets per update.
+If the quota splits a microbatch, the remaining labels carry over
+with their original context. No run required a retry (limit of eight attempts).
+
+\begin{algorithm}[!ht]\small
+\caption{One accepted update with exact target accounting}
+\label{alg:train}
+\begin{algorithmic}[1]
+\Require stream of article blocks, update index $u$, quota $B$
+\State Save sampler cursor, pending offset and random-generator states
+\State Set the learning rate for update $u$
+\Repeat
+  \State Clear gradients; $n \gets 0$
+  \While{$n < B$}
+     \State Take at most $B-n$ unconsumed labels from the next batch
+     \State Forward pass (mixed precision); accumulate gradients of $\sum \ell / B$
+     \State $n \gets n + {}$number of labels taken
+  \EndWhile
+  \State Unscale gradients, clip norm to 1, attempt an AdamW step
+  \If{the gradient scaler skipped the step}
+     \State Restore sampler and random states (keep the reduced scale)
+  \EndIf
+\Until{the step is accepted or the retry limit is reached}
+\end{algorithmic}
+\end{algorithm}
+
+
+\measure{monitor}{Final monitoring and training diagnostics}{NLL (nats) and perplexity use 1,785 validation targets at step 4,096. Median norm is the global pre-clip gradient norm over all updates. Clipped gives the percentage of warm-up steps clipped. None were clipped later. Minutes include monitoring.}{monitor}
+
+\section{Learning Curves and Configuration Sensitivity}\label{sec:sensitivity}
+
+\fig{training}{Training and validation NLL}{Lines average three seeds and bands span their range. Training points average the preceding 256 updates with dropout. Validation uses the endpoint weights without dropout.}
+
+Both losses declined overall. Over the last 256 updates, mean
+validation NLL fell by 0.007--0.010 nats across methods.
+Training and validation use different examples and dropout settings.
+The gap and the small late gains establish neither overfitting nor
+convergence.
+
+\paragraph{Paired validation evidence.}
+At peak learning rate $3\times10^{-4}$ and $\beta_2=0.99$, extending
+the cosine schedule from 2,048 to 4,096 updates with dropout 0.1
+improved RoPE monitoring NLL from 4.641 to 4.355, but increased
+its penalty on the off-grid panel, the matched NLL at 512 minus that
+at 256, from 0.076 to 0.264 nats.
+At 4,096 updates, adding dropout reduced the sinusoidal penalty
+from 1.004 to 0.636, while RoPE changed from 0.260 to 0.264.
+
+\begin{table}[!ht]\centering\small
+\caption[Effect of AdamW second-moment decay]{Original matched validation panel, three seeds. Each pair reports $\beta_2=0.99$ followed by $0.999$ at 4,096 updates with dropout. $\Delta$ is NLL at 512 minus NLL at 256. The grid uses its own baseline.}\label{tab:beta}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}\toprule
+Policy & NLL at 256 & NLL at 512 & $\Delta$ (nats)\\\midrule
+Sinusoidal & 4.703 / 4.668 & 5.305 / 5.322 & 0.601 / 0.654\\
+Learned grid & 4.897 / 4.877 & 4.964 / 4.938 & 0.066 / 0.062\\
+RoPE & 4.463 / 4.432 & 4.764 / 4.833 & 0.301 / 0.402\\\bottomrule
+\end{tabular*}
+\end{table}
+
+We treated a rise exceeding 0.05 nats (about 5\% in perplexity)
+in 512-token loss or degradation for any method on either panel
+as a practical reason to retain 0.99. This was a judgment about
+acceptable harm, not a significance test. RoPE's 512-token NLL
+rose by 0.069 on the original panel and 0.078 off-grid despite
+the improvement for the learned grid.
+
+\paragraph{Single-seed sensitivity.}
+At 2,048 updates without dropout (seed 17, $\beta_2=0.95$),
+raising the peak from $10^{-4}$ to $3\times10^{-4}$ reduced mean
+monitoring NLL by 0.620 nats and shifted the off-grid analogue of
+$D$ by $-0.241$. At the higher peak and $\beta_2=0.99$, multiplying
+sinusoidal and learned position vectors by $1/2$ and $1/(2\sqrt2)$
+respectively reduced monitoring loss by 0.059 and 0.126 nats. It also
+shifted the validation analogue of $D$ by $+0.179$ nats on the original
+panel and $+0.213$ off-grid, roughly halving RoPE's advantage. The
+latter intervention also rescales gradients. These results indicate
+sensitivity to amplitude without isolating initialization as a cause.
+
+\paragraph{Earlier configuration.} The first three-seed study used
+2,048 updates, a peak of $10^{-4}$, $\beta_2=0.95$ and no dropout.
+Its monitoring perplexities were more than twice the final values, and
+matched validation perplexity rose from 256 to 512 tokens by 2.38\%
+for RoPE and 48.22\% for sinusoidal embeddings. Several settings
+changed together, so this contrast cannot be attributed to training
+length or under-training alone.

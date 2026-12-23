@@ -6,11 +6,28 @@ from reproduction.train import TrainConfig, learning_rate
 import final_eval as f
 
 class ProtocolTests(unittest.TestCase):
+    def test_published_configuration(self):
+        from pathlib import Path
+        from study import recipe, read
+        from reproduction.train import make_optimizer
+        from reproduction.model import ModelConfig, Decoder
+        snapshot = read(Path(__file__).resolve().parents[2]/'docs/measurements.json')
+        for key,value in recipe().items():
+            if key!='source':
+                self.assertEqual(value,snapshot[key])
+        cfg = ModelConfig("learned_absolute",vocab_size=32,width=16,heads=2,layers=1)
+        self.assertEqual(cfg.dropout,0.1)
+        model = Decoder(cfg,17)
+        groups = make_optimizer(model,TrainConfig().peak_lr).param_groups
+        self.assertEqual([g['weight_decay'] for g in groups],[0.1,0.0])
+        self.assertTrue(all(g['betas']==(0.9,0.99) and g['eps']==1e-8 for g in groups))
+        self.assertTrue(any(p is model.absolute for p in groups[1]['params']))
+
     def test_schedule(self):
         c = TrainConfig()
-        self.assertEqual(c.peak_lr,1e-4)
-        self.assertEqual(c.updates*c.targets_per_update,16777216)
-        self.assertAlmostEqual(learning_rate(2048,c),1e-5)
+        self.assertEqual(c.peak_lr,3e-4)
+        self.assertEqual(c.updates*c.targets_per_update,33554432)
+        self.assertAlmostEqual(learning_rate(4096,c),3e-5)
 
     def test_no_partial_pairing(self):
         with self.assertRaises(ValueError):
@@ -59,6 +76,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(eff['sd'],1.)
         self.assertEqual(eff['article_ci95'],[1.,1.])
         self.assertAlmostEqual(out['rows']['rope/512']['ppl'],math.exp(4.))
+        self.assertEqual(out['contrasts']['rope/D-B']['seeds'],[0.,1.,2.])
+        self.assertEqual(out['contrasts']['pi512-rope256']['mean'],0.)
         self.assertEqual(out['contrasts']['rope/C-D']['mean'],0.)
 
 if __name__=='__main__':

@@ -179,7 +179,7 @@ class DataEvaluationTest(unittest.TestCase):
             docs = [torch.arange(14), torch.arange(12)]
             torch.save({"metadata": {"vocab_size": 32, "pad_id": 0},
                         "splits": dict(train=docs, validation=docs, test=docs)}, corpus)
-            config = TrainConfig(updates=3, warmup=1, targets_per_update=9, microbatch=2,
+            config = TrainConfig(precision="fp32", updates=3, warmup=1, targets_per_update=9, microbatch=2,
                                  validate_every=1)
             common = ({**model_options("learned_absolute"), "dropout": 0.1},
                       config, 17, torch.device("cpu"))
@@ -204,6 +204,8 @@ class DataEvaluationTest(unittest.TestCase):
                 train(corpus, root / "resumed", legacy_options, *common[1:], resume=True)
             before, after = [torch.load(p, weights_only=True) for p in (full, resumed)]
             self.assertEqual(before["sampler"], after["sampler"])
+            self.assertEqual([r["order_sha256"] for r in before["history"]],
+                             [r["order_sha256"] for r in after["history"]])
             for name, tensor in before["model"].items():
                 torch.testing.assert_close(tensor, after["model"][name], rtol=0, atol=0)
             result = evaluate(corpus, [resumed], split="test", contexts=[4, 8], protocol="matched",

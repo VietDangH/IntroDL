@@ -1,21 +1,33 @@
 """Matched evaluation with immutable test plan, content-checked row cache and paired contrasts."""
 import gzip
+import hashlib
+import json
+import math
+import sys
+from pathlib import Path
+from dataclasses import asdict
+import torch
 import statistics as st
-from collections import defaultdict
-from study import (sys, Path, torch, read, save_json, sha256_file, DIGEST, CORPUS, DEVICE,
-                   SEEDS, METHODS, CFG, asdict, ModelConfig, math, json, hashlib, source_sha256)
-from reproduction.model import PositionPolicy
+from study import read, DIGEST, CORPUS, DEVICE, SEEDS, METHODS, CFG, source_sha256
+from reproduction.data import save_json, sha256_file
+from reproduction.model import PositionPolicy, ModelConfig
 from reproduction.data import load_corpus,target_panel,atomic_write
 from reproduction.evaluate import score_matched, score_windows, checkpoint_model, chunks
 from reproduction.diagnostics import perturb_prefix,inputs_for
 from reproduction.analysis import paired_interval
-from rebuild17 import unpack
+from study import recipe
+from reproduction.config import FACTOR, LENGTHS
 
-LENGTHS=(128,256,384,512)
+def unpack(path):
+    with gzip.open(path,'rt',encoding='utf8') as f:
+        return json.load(f)
+
+
+
 NAMES=('sinusoidal','learned_absolute','grid','rope','pi','ntk')
 OWNER=dict(zip(NAMES,('sinusoidal','learned_absolute','learned_absolute','rope','rope','rope'),strict=True))
-POLICIES={'grid':PositionPolicy('learned_interpolation',extent=512),
-          'pi':PositionPolicy('rope_pi',factor=2.0),'ntk':PositionPolicy('rope_ntk',factor=2.0)}
+POLICIES={'grid':PositionPolicy('learned_interpolation',extent=LENGTHS[-1]),
+          'pi':PositionPolicy('rope_pi',factor=FACTOR),'ntk':PositionPolicy('rope_ntk',factor=FACTOR)}
 
 def fingerprint(obj):
     return hashlib.sha256(json.dumps(obj,sort_keys=True,allow_nan=False,separators=(',',':')).encode()).hexdigest()
@@ -59,9 +71,9 @@ def expected(split):
     return keys
 
 def checkpoint_paths(root,out):
-    fresh=not (out/'verified17.json').exists()
+    lock=read(out/'training_lock.json')
+    assert all(lock[k]==v for k,v in recipe().items())
     trained=read(out/'training_complete.json')
-    old={} if fresh else read(out/'verified17.json')
     paths={}
     for seed in SEEDS:
         init=set()
@@ -69,52 +81,29 @@ def checkpoint_paths(root,out):
         orders=[]
         for arm in METHODS:
             name=f'{arm}-seed{seed}'
-            legacy=seed==17 and not fresh
-            info=old[arm] if legacy else trained[name]
-            path=(root if legacy else out)/'runs'/name/'last.pt'
+            info=trained[name]
+            path=out/'runs'/name/'last.pt'
             require(sha256_file(path)==info['sha256'],name)
             init.add(info['init'])
             sampler.add(fingerprint(info['sampler']))
-            if not legacy:
-                trace=path.with_name('order.json')
-                assert sha256_file(trace)==info['order_sha256']
-                order=read(trace)
-                assert [r['step'] for r in order]==list(range(1,2049))
-                orders.append([r['sha256'] for r in order])
+            trace=path.with_name('order.json')
+            assert sha256_file(trace)==info['order_sha256']
+            order=read(trace)
+            assert [r['step'] for r in order]==list(range(1,CFG.updates+1))
+            orders.append([r['sha256'] for r in order])
             paths[seed,arm]=(path,info['sha256'])
-        require(len(init)==len(sampler)==1 and (not orders or orders[0]==orders[1]==orders[2]),'Unpaired training')
-    return paths,fresh
+        require(len(init)==len(sampler)==1 and all(x==orders[0] for x in orders),'Unpaired training')
+    return paths
 
 def plan(paths,split,manifest,docs):
     return dict(split=split,corpus=DIGEST,scorer=sha256_file(Path(__file__)),source=source_sha256(),
-        training=asdict(CFG),seeds=list(SEEDS),step=2048,checkpoints={f'{s}/{a}':h for (s,a),(_,h) in paths.items()},
+        training=asdict(CFG),seeds=list(SEEDS),recipe=recipe(),step=CFG.updates,checkpoints={f'{s}/{a}':h for (s,a),(_,h) in paths.items()},
         manifest=fingerprint(manifest),targets=len(manifest),article_lengths=[len(d) for d in docs],
         rows=[list(k) for k in sorted(expected(split))],dtype='FP32',batch=8,
         native_learned_above_256='unsupported',grid='255p/511',pi='p/2',ntk='10000*2**(64/62)',
         primary='(rope512-rope256)-(sinusoidal512-sinusoidal256)',metric='target-weighted NLL in nats',
         bootstrap=dict(seed=57,unit='article',draws=2000,interval='paired percentile 95% conditional on seeds'),
         secondary='all other comparisons',selection='equal-budget last.pt only',torch=str(torch.__version__))
-
-def historical(root,manifest):
-    raw=unpack(root/'phase2-validation/matched_per_target.json.gz')
-    require(raw['target_panel']==manifest and raw['corpus_sha256']==DIGEST,'Phase 2 manifest changed')
-    vals={}
-    for r in raw['results']:
-        if r['status']!='ok' or r['policy'] not in ('native','learned_interpolation'):
-            continue
-        name='grid' if r['policy']=='learned_interpolation' else r['method']
-        key=(17,name,'matched',r['context'])
-        assert key not in vals and r['seed']==17 and r['step']==2048
-        if name=='grid':
-            assert r['policy_settings']['extent']==512
-        vals[key]=r['target_nll']
-    for name in ('sinusoidal','rope'):
-        cells=unpack(root/f'phase3-diagnostics/{name}__native_per_target.json.gz')['cells']
-        for cell,c in [('A',256),('C',512)]:
-            assert max(abs(a-b) for a,b in zip(vals[17,name,'matched',c],cells[cell],strict=True))<1e-4
-        vals[17,name,'B',256]=cells['B']
-        vals[17,name,'D',512]=cells['D_unrelated']
-    return vals
 
 @torch.inference_mode()
 def intervention(model,docs,panel,mode):
@@ -170,17 +159,21 @@ def summarize(data,panel,split):
     cases={}
     for name in NAMES:
         for c in LENGTHS:
-            if (17,name,'matched',c) not in data:
+            if (SEEDS[0],name,'matched',c) not in data:
                 continue
             key=f'{name}/{c}'
             current=series(name,c)
             row=effect(current,ids)
+            # Percent changes only have meaning for differences of losses.
+            del row['pct'], row['pct_ci']
             row['ppl']=math.exp(row['mean'])
             row['vs256']=effect(subtract(current,series(name,256)),ids)
             rows[key]=row
-            if (17,name,'blocks',c) in data:
+            if (SEEDS[0],name,'blocks',c) in data:
                 scores=[d['mean_nll'] for d in series(name,c,'blocks').values()]
                 blocks[key]=dict(seeds=scores,mean=st.fmean(scores),sd=st.stdev(scores),ppl=math.exp(st.fmean(scores)))
+        if name in ('pi','ntk'):
+            contrasts[name+'512-rope256']=effect(subtract(series(name,512),series('rope',256)),ids)
         if name=='learned_absolute':
             continue
         A=series(name,256)
@@ -190,7 +183,7 @@ def summarize(data,panel,split):
             if name!='grid':
                 B=series(name,256,'B')
                 D=series(name,512,'D')
-                for label,x,y in [('B-A',B,A),('C-B',C,B),('C-D',C,D)]:
+                for label,x,y in [('B-A',B,A),('D-B',D,B),('C-B',C,B),('C-D',C,D)]:
                     contrasts[name+'/'+label]=effect(subtract(x,y),ids)
             ds=list(map(st.fmean,zip(*(changes[name][s] for s in SEEDS),strict=True)))
             ranked=sorted(range(len(ds)),key=ds.__getitem__)
@@ -204,7 +197,7 @@ def summarize(data,panel,split):
     for left,right in [('rope','sinusoidal'),('grid','rope'),('pi','rope'),('ntk','rope'),('ntk','pi'),('grid','learned_absolute')]:
         label=left+'-'+right+'/'
         for c in LENGTHS:
-            if (17,right,'matched',c) in data:
+            if (SEEDS[0],right,'matched',c) in data:
                 contrasts[label+str(c)]=effect(subtract(series(left,c),series(right,c)),ids)
         if right in changes:
             contrasts[label+'change']=effect(subtract(changes[left],changes[right]),ids)
@@ -216,7 +209,7 @@ def execute(root,action):
     assert sha256_file(CORPUS)==DIGEST and torch.cuda.is_available()
     corpus=load_corpus(CORPUS)
     docs=corpus['splits'][split]
-    paths,fresh=checkpoint_paths(root,out)
+    paths=checkpoint_paths(root,out)
     panel,manifest=panel_for(docs,split)
     directory=out/split
     directory.mkdir(exist_ok=True)
@@ -238,12 +231,11 @@ def execute(root,action):
     print(action,token,flush=True)
     if action=='freeze':
         return
-    cached=historical(root,manifest) if split=='validation' and not fresh else {}
     data={}
     nb=sum(len(d)-1 for d in docs)
     for (seed,arm),(path,digest) in paths.items():
         model,ck=checkpoint_model(path,DIGEST,DEVICE)
-        assert ck['seed']==seed and ck['step']==2048 and ck['training']==asdict(CFG)
+        assert ck['seed']==seed and ck['step']==CFG.updates and ck['training']==asdict(CFG)
         assert model.config==ModelConfig(arm) and not model.training
         if arm=='rope' and split=='validation':
             with torch.inference_mode():
@@ -259,15 +251,13 @@ def execute(root,action):
             dest=directory/('%s-%s-%s-%s.json.gz'%key)
             if not dest.exists():
                 policy=POLICIES.get(name,PositionPolicy())
-                if key in cached:
-                    v=cached[key]
-                elif kind=='matched':
+                if kind=='matched':
                     v=score_matched(model,docs,panel,c,8,policy)
                 elif kind=='blocks':
                     v=score_windows(model,docs,c,8,corpus['metadata']['pad_id'],'blocks',policy)
                 else:
                     v=intervention(model,docs,panel,kind)
-                put_row(dest,dict(key=list(key),lock=token,value=v,checksum=fingerprint(v),reused=key in cached))
+                put_row(dest,dict(key=list(key),lock=token,value=v,checksum=fingerprint(v),reused=False))
             register(data,key,unpack(dest),token,len(panel),nb)
         print('complete',seed,arm,len(data),flush=True)
         del model,ck
@@ -277,5 +267,6 @@ def execute(root,action):
     print('verified',split,summary['contrasts']['rope-sinusoidal/change'],flush=True)
 
 if __name__=='__main__':
-    assert __debug__ and sys.argv[1] in ('validation','freeze','test')
+    if not __debug__ or len(sys.argv)!=3 or sys.argv[1] not in ('validation','freeze','test'):
+        sys.exit('Use python final_eval.py validation|freeze|test ROOT')
     execute(Path(sys.argv[2]).resolve(),sys.argv[1])

@@ -1,0 +1,314 @@
+\chapter{Experimental Methodology}\label{ch:design}
+
+\section{Model Architecture and Scope of Replication}
+
+We reproduce the rotary query and key transformations of
+RoFormer~\cite{su,code}. The Enwik8 experiment in Section~4.4 of
+Su et al.~\cite{su} used Performer linear attention~\cite{performer,chor}.
+At our sequence lengths, exact causal softmax attention is feasible
+and gives all methods the same attention rule without a kernel
+approximation.
+
+Our objective is to compare the sequence length
+extrapolation capabilities of positional encoding methods
+under a shared Transformer architecture.
+Table~\ref{tab:original} summarizes the differences
+between our setup and the original experiment.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Comparison with the original RoFormer experiment.}
+\label{tab:original}
+\begin{tabular}{@{}l
+    >{\raggedright\arraybackslash}p{4.6cm}
+    >{\raggedright\arraybackslash}p{5.4cm}@{}}
+\toprule
+Setting & RoFormer & Our work \\
+\midrule
+Dataset & Enwik8 & WikiText-2 \\
+Prediction unit & Character & BPE token \\
+Attention & Linear attention & Causal softmax attention \\
+Number of layers & 12 & 6 \\
+Model dimension & 768 & 384 \\
+Attention heads & 12 & 6 \\
+Head dimension & 64 & 64 \\
+Training length & 1,024 & 256 \\
+Research focus & Effectiveness of RoPE
+               & Sequence length extrapolation \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All models use a decoder-only Transformer with pre-layer
+normalization, multi-head causal self-attention, and
+feed-forward networks with 1,536 hidden units and GELU
+activation.
+
+The models differ only in their positional encoding
+mechanisms. Each backbone contains approximately 16.94
+million parameters, with learned absolute embeddings
+adding 98,304 trainable parameters.
+
+Input embeddings and output projection weights are untied.
+Initialization details are provided in
+Appendix~\ref{app:details}.
+
+
+\section{Training}
+
+\subsection{Training Objective and Batch Construction}
+
+All models are trained from scratch using the causal
+language modeling objective, which minimizes the average
+negative log-likelihood (NLL) of valid next-token
+predictions:
+\begin{equation}
+    \mathcal{L}(\theta)
+    =
+    -\frac{1}{N}
+    \sum_{t\in\mathcal{I}}
+    \log P_\theta(y_t\mid\mathbf{x}_t),
+    \label{eq:training_objective}
+\end{equation}
+where $\mathcal{I}$ is the set of valid prediction targets,
+$N=|\mathcal{I}|$, $y_t$ is the target token, and
+$\mathbf{x}_t$ is its preceding context within the
+corresponding input block. Padded positions are excluded
+from the loss.
+
+We use microbatches of up to eight sequences and gradient
+accumulation to achieve an effective batch size of
+8,192 valid target tokens per optimizer update.
+
+\subsection{Optimization and Regularization}
+
+We use the AdamW optimizer~\cite{adam} with
+$\beta_1=0.9$, $\beta_2=0.99$, and $\epsilon=10^{-8}$.
+Weight decay is set to 0.1, excluding token embeddings,
+learned positional embeddings, normalization parameters,
+and biases. The global gradient norm is clipped to 1.0,
+and dropout of 0.1 is applied to the input, projected attention output and hidden FFN activations.
+
+The learning rate increases linearly over 128 warm-up
+steps to a peak of $3\times10^{-4}$, followed by cosine decay
+to $3\times10^{-5}$ at the final update.
+
+Training is performed using FP16 mixed precision with
+gradient scaling, while evaluation uses FP32.
+
+\subsection{Training Budget and Checkpoint Selection}
+
+Each primary model is trained for 4,096 optimizer updates,
+corresponding to 33,554,432 supervised target tokens,
+or approximately 12.36 passes through the training corpus.
+
+We monitor validation NLL every 256 updates on 1,785 fixed targets
+at length 256. We use the final checkpoint in every run to match
+training budgets across methods.
+
+Each primary positional encoding method is trained with
+three random seeds (17, 29, and 43). Within each seed,
+models share the same initial backbone parameters and
+training data order, reducing variation unrelated to
+the positional encoding method.
+
+We selected a shared configuration using validation data alone.
+For each method, 4,096 updates with dropout gave lower mean monitoring
+loss than the shorter or zero-dropout alternatives. Raising $\beta_2$
+from 0.99 to 0.999 reduced monitoring NLL in all nine method--seed
+pairs (mean reduction 0.037 nats). We retained 0.99 because the
+512-token cost exceeded our tolerance for harm to any method
+(Appendix~\ref{sec:sensitivity}). A criterion based solely on
+monitoring loss would favor 0.999. We fixed the configuration,
+checkpoints, policies and analysis before test scoring.
+
+\subsection{Computational Resources}
+
+Experiments are conducted on a single NVIDIA Tesla T4
+GPU using Google Colab. The main experiment consists
+of nine training runs across three positional encoding
+methods and three random seeds. Their recorded training times,
+including monitoring, total 107.3 minutes. The final test scoring
+passes took another 6.9 minutes. These figures exclude configuration
+searches and setup.
+
+
+\section{Evaluation Protocols}\label{sec:protocols}
+
+We use two main evaluation protocols to measure model
+performance at different context lengths: matched
+evaluation and block evaluation.
+
+Performance is measured using negative log-likelihood
+and perplexity.
+
+
+\subsection{Matched Evaluation}\label{sec:matched}
+
+Matched evaluation measures how context length affects
+the prediction of the same target token.
+
+For a target token $x_t$ and context length $C$, the
+input consists of the $C$ tokens immediately preceding
+the target:
+\begin{equation}
+    \mathbf{x}_{t,C}
+    =
+    (x_{t-C},\ldots,x_{t-1}).
+\end{equation}
+
+We evaluate context lengths
+$C\in\{128,256,384,512\}$.
+Only the prediction at the final input position is used
+to calculate the loss:
+\begin{equation}
+    \ell_{t,C}
+    =
+    -\log P_\theta(x_t\mid\mathbf{x}_{t,C}).
+\end{equation}
+
+Using the same target tokens across context lengths
+ensures that differences in performance are not caused
+by differences in the difficulty of the evaluated targets.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=.021cm,y=.83cm,font=\small]
+
+\foreach \c/\y in {512/3,384/2,256/1,128/0}{
+    \node[anchor=east] at (-8,\y) {$C=\c$};
+
+    \filldraw[fill=navy!9,draw=navy]
+        (512-\c,\y-.32) rectangle (512,\y+.32);
+
+    \filldraw[fill=teal!16,draw=teal]
+        (384,\y-.32) rectangle (512,\y+.32);
+
+    \node at (448,\y) {last 128};
+
+    \node[
+        draw=rust,
+        fill=rust!6,
+        minimum height=5mm
+    ] at (548,\y) {$x_t$};
+}
+
+\draw[densely dashed] (512,-.55)--(512,3.55);
+
+\node at (0,3.92) {$t-512$};
+\node at (256,3.92) {$t-256$};
+\node at (512,3.92) {$t$};
+
+\end{tikzpicture}
+\caption{Matched evaluation with different context lengths.}
+\label{fig:windows}
+\end{figure}
+
+On the original panel, candidate targets are selected from each article starting
+at index 512 with a stride of 64. At most 32 targets
+are retained per article using a fixed sampling seed of 57.
+This yields 1,712 validation targets and 1,626 test
+targets, covering 60 articles in each split. The off-grid validation
+check samples other eligible positions outside the stride-64 grid,
+matching the original count within each article.
+
+Native learned embeddings support only 128 and 256 tokens here.
+For the learned grid, we fix $N'=512$ in Eq.~\eqref{eq:grid} at
+every length, using the first $C$ rows at length $C$. Thus even the
+256-token baseline uses $u_p=255p/511$. Both rotary extensions
+likewise use a fixed factor of two throughout matched evaluation.
+
+As illustrated in Figure~\ref{fig:windows}, increasing
+the context length preserves the recent tokens while
+introducing additional preceding context.
+
+Since position indices restart from zero for every input
+sequence, increasing the context length also shifts the
+position indices of the shared suffix. These two effects
+are examined separately in the ablation study.
+
+
+\subsection{Block Evaluation}\label{sec:blockprotocol}
+
+We evaluate the native methods at supported lengths and the same
+learned grid at both lengths. PI and static NTK are evaluated only
+on matched targets.
+
+Each article is divided into consecutive, non-overlapping
+input blocks using the sequence construction procedure
+described in Chapter~\ref{ch:data}, with evaluation block
+lengths of 256 and 512 tokens.
+
+Unlike matched evaluation, block evaluation computes the
+loss at every valid input position. Each within-article
+next-token prediction target is evaluated exactly once.
+
+Due to the causal attention mask, the available context
+length increases from the first to the last position
+within each block. Therefore, even when the block length
+is 512, half of the predictions in a complete block
+use at most 256 preceding tokens.
+
+Block evaluation provides an overall measure of language
+modeling performance, while matched evaluation directly
+measures performance at specific context lengths.
+
+\section{Statistical Analysis}\label{sec:stats}
+
+Let $\bar{\ell}_{m,s,C}$ denote the average NLL of
+method $m$, training seed $s$, and context length $C$.
+We aggregate perplexity across the three seeds as
+\begin{equation}
+    \mathrm{PPL}_{m,C}
+    = \exp\left(\frac{1}{3}\sum_s\bar{\ell}_{m,s,C}\right),
+    \label{eq:ppl}
+\end{equation}
+which is equivalent to the geometric mean of their
+individual perplexities.
+
+To measure length extrapolation, we compute the change
+in NLL from 256 to 512 tokens:
+\begin{equation}
+    \Delta_{m,s}
+    = \bar{\ell}_{m,s,512}-\bar{\ell}_{m,s,256}.
+    \label{eq:delta-s}
+\end{equation}
+The mean NLL change and percentage change in perplexity
+are given by
+\begin{equation}
+    \Delta_m=\frac{1}{3}\sum_s\Delta_{m,s},
+    \qquad
+    g_m=100\left(\exp(\Delta_m)-1\right).
+    \label{eq:delta-m}
+\end{equation}
+
+Our primary contrast compares the change in matched test NLL
+for native RoPE with that for sinusoidal embeddings:
+\begin{equation}
+    D=\Delta_{\text{RoPE}}-\Delta_{\text{sinusoidal}}.
+    \label{eq:primary}
+\end{equation}
+A negative $D$ indicates less degradation for RoPE.
+All other comparisons are descriptive. We report pointwise
+confidence intervals without adjustment for multiple comparisons.
+We report both absolute perplexity and relative changes,
+since a small increase does not necessarily imply better
+predictive performance. For $g_m$ we use the same policy at both lengths and exclude
+unsupported lengths. As a descriptive supplement we also compare
+each 512-token rotary extension to native RoPE at 256, using
+$100(\exp(\bar\ell_{\rm ext,512}-\bar\ell_{\rm RoPE,256})-1)$
+with losses averaged over seeds. This measures a change of both
+length and policy.
+
+For matched comparisons we use a paired article-level bootstrap to account for dependence within articles.
+We resample the 60 articles with replacement 2,000 times
+using seed 57, preserving all predictions across methods,
+context lengths, and training seeds. Each replicate
+recomputes the target-weighted statistic.
+
+The 2.5th and 97.5th percentiles define the 95\% confidence
+interval. These intervals measure article-level uncertainty
+conditional on the trained models, while the sample
+standard deviation across seeds measures training variability.
+For $D$, we compute this standard deviation from the three
+within-seed differences $\Delta_{\text{RoPE},s}-\Delta_{\text{sinusoidal},s}$.

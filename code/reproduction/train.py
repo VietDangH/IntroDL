@@ -1,7 +1,7 @@
 import hashlib
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from collections import Counter
 from random import Random
 
@@ -13,32 +13,38 @@ from .evaluate import metrics, score_matched
 from .model import Decoder, ModelConfig
 
 
-@dataclass(frozen=True)
-class TrainConfig:
-    updates: int = 2048
-    targets_per_update: int = 8_192
-    microbatch: int = 8
-    peak_lr: float = 1e-4
-    warmup: int = 128
-    validate_every: int = 256
-    validation_limit: int | None = None
-    precision: str = "fp32"
-    order_context: int | None = None
-    position_gap: int = 0
+from .config import TrainConfig, FLOOR_RATIO, BETAS, EPS, WEIGHT_DECAY, CLIP
 
-    def __post_init__(self):
-        if min(self.updates, self.targets_per_update, self.microbatch, self.validate_every) < 1:
-            raise ValueError("Training budgets and validation interval must be positive")
-        if not 0 <= self.warmup < self.updates:
-            raise ValueError("Warmup must be between zero and updates minus one")
-        if not math.isfinite(self.peak_lr) or self.peak_lr <= 0:
-            raise ValueError("Learning rate must be positive and finite")
-        if self.validation_limit is not None and self.validation_limit < 1:
-            raise ValueError("Validation target limit must be positive")
-        if self.precision not in ("fp32", "fp16", "bf16"):
-            raise ValueError("Unknown training precision")
-        if (self.order_context is not None and self.order_context < 1) or self.position_gap < 0:
-            raise ValueError("Invalid ordering context or maximum position gap")
+class AuditedBlocks(TrainingBlocks):
+    active = False
+
+    def start(self):
+        self.identifiers = hashlib.sha256()
+        self.targets = 0
+        self.retries = 0
+        self.active = True
+
+    def take(self, remaining):
+        cursor, order = self.cursor, self.order
+        inputs, rows, labels, count = super().take(remaining)
+        if self.active:
+            offsets = rows.numpy()
+            width = inputs.shape[1]
+            refs = order[cursor:cursor + inputs.shape[0]]
+            starts = torch.tensor([(a, start + 1) for a,start,_ in refs]).numpy()
+            identifiers = starts[offsets // width].copy()
+            identifiers[:,1] += offsets % width
+            self.identifiers.update(identifiers.tobytes())
+            self.targets += count
+        return inputs, rows, labels, count
+
+    def load_state_dict(self, state):
+        if self.active:
+            self.identifiers = hashlib.sha256()
+            self.targets = 0
+            self.retries += 1
+        super().load_state_dict(state)
+
 
 
 def gap_positions(inputs, valid_labels, max_gap, seed, *, count_distances):
@@ -64,7 +70,7 @@ def learning_rate(step, config):
         return config.peak_lr * step / config.warmup
     segments = config.updates - config.warmup - 1
     progress = (step - config.warmup - 1) / segments if segments else 0
-    return config.peak_lr * (0.1 + 0.9 * (1 + math.cos(math.pi * progress)) / 2)
+    return config.peak_lr * (FLOOR_RATIO + (1 - FLOOR_RATIO) * (1 + math.cos(math.pi * progress)) / 2)
 
 
 def make_optimizer(model, lr):
@@ -74,8 +80,8 @@ def make_optimizer(model, lr):
         group = decay if param.ndim == 2 and name not in ("absolute", "embedding.weight") else no_decay
         group.append(param)
     return torch.optim.AdamW(
-        [{"params": decay, "weight_decay": 0.1}, {"params": no_decay, "weight_decay": 0.0}],
-        lr=lr, betas=(0.9, 0.95), eps=1e-8,
+        [{"params": decay, "weight_decay": WEIGHT_DECAY}, {"params": no_decay, "weight_decay": 0.0}],
+        lr=lr, betas=BETAS, eps=EPS,
     )
 
 
@@ -131,7 +137,7 @@ def update(model, optimizer, scaler, stream, device, config):
             total += loss.detach()
             remaining -= count
         scaler.unscale_(optimizer)
-        grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=not fp16)
+        grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), CLIP, error_if_nonfinite=not fp16)
         old_scale = scaler.get_scale() if fp16 else None
         scaler.step(optimizer)
         scaler.update()
@@ -168,7 +174,7 @@ def train(corpus_path, run_dir, model_options, config, seed, device, *, resume=F
     torch.manual_seed(seed)
     if device.type == "cuda":
         torch.cuda.manual_seed_all(seed)
-    stream = TrainingBlocks(corpus["splits"]["train"], model_config.train_context,
+    stream = AuditedBlocks(corpus["splits"]["train"], model_config.train_context,
                             config.microbatch, metadata["pad_id"], seed, config.order_context)
     panel = target_panel(corpus["splits"]["validation"], "validation",
                          model_config.train_context, limit=config.validation_limit)
@@ -190,6 +196,10 @@ def train(corpus_path, run_dir, model_options, config, seed, device, *, resume=F
         if checkpoint["device_type"] != device.type:
             raise ValueError("Resume requires the same device type")
         model.load_state_dict(checkpoint["model"])
+        groups = checkpoint["optimizer"]["param_groups"]
+        if (any(g["betas"] != BETAS or g["eps"] != EPS for g in groups)
+                or [g["weight_decay"] for g in groups] != [WEIGHT_DECAY, 0.0]):
+            raise ValueError("Different AdamW settings in checkpoint")
         optimizer.load_state_dict(checkpoint["optimizer"])
         scaler.load_state_dict(checkpoint["scaler"])
         stream.load_state_dict(checkpoint["sampler"])
@@ -217,9 +227,13 @@ def train(corpus_path, run_dir, model_options, config, seed, device, *, resume=F
         lr = learning_rate(step, config)
         for group in optimizer.param_groups:
             group["lr"] = lr
+        stream.start()
         nll, norm, histogram = update(model, optimizer, scaler, stream, device, config)
+        stream.active = False
+        if stream.targets != config.targets_per_update:
+            raise RuntimeError("Target count mismatch")
         distances.update(histogram)
-        entry = {"step": step, "supervised_targets": step * config.targets_per_update,
+        entry = {"step": step, "order_sha256": stream.identifiers.hexdigest(), "retries": stream.retries, "supervised_targets": step * config.targets_per_update,
                  "train_nll": nll, "gradient_norm": norm, "learning_rate": lr}
         validate = step % config.validate_every == 0 or step == config.updates
         if validate:

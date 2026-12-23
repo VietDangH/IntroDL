@@ -1,4 +1,4 @@
-"""Prepare and optionally profile the fixed Phase 1 recipe on a CUDA runtime."""
+"""Prepare and optionally profile the final recipe on the first seed on a CUDA runtime."""
 
 import argparse
 import hashlib
@@ -19,14 +19,9 @@ from .model import METHODS, PERFORMER_DENSE, Decoder, ModelConfig, PositionPolic
 from .train import TrainConfig, initial_hash, learning_rate, make_optimizer, update
 
 
-CORPUS_SHA256 = "c6b95a8609d5d16e6ca4da732ec21f92ef4d67c06c58fe892b6d0ba0163fb95a"
-SEED = 17
-UPDATES = 2048
-TARGETS_PER_UPDATE = 8192
-WARMUP = 128
-VALIDATE_EVERY = 256
-PEAK_LR = 1e-4
-CONTEXT = 256
+from .config import CFG, DIGEST as CORPUS_SHA256, SEEDS, CONTEXT
+
+SEED = SEEDS[0]
 PROFILE_UPDATES = 4
 
 
@@ -130,14 +125,14 @@ def main():
     supports_bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
     precision = args.precision
     if precision == "auto":
-        precision = previous["training"]["precision"] if previous else "fp16"
+        precision = previous["training"]["precision"] if previous else CFG.precision
     if precision == "bf16" and not supports_bf16:
         parser.exit(2, "This run requires native BF16. Reconnect with a compatible GPU to resume.\n")
     microbatch = args.microbatch
     if microbatch is None:
-        microbatch = previous["training"]["microbatch"] if previous else 8
-    config = TrainConfig(updates=UPDATES, targets_per_update=TARGETS_PER_UPDATE, microbatch=microbatch,
-                         peak_lr=PEAK_LR, warmup=WARMUP, validate_every=VALIDATE_EVERY, precision=precision)
+        microbatch = previous["training"]["microbatch"] if previous else CFG.microbatch
+    from dataclasses import replace
+    config = replace(CFG, microbatch=microbatch, precision=precision)
     record = {"argv": training_args(corpus_path, out, config), "training": asdict(config),
               "seed": SEED, "corpus_sha256": CORPUS_SHA256, "source_sha256": source_sha256()}
     if previous and previous != record and any((out / "runs").glob("*/last.pt")):
